@@ -1,0 +1,1 @@
+import{n as e}from"./firebase-academic-service-D9Z2Zv-x.js";export{e as getAcademicQueue};

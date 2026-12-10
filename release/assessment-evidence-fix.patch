@@ -1,0 +1,1065 @@
+diff --git a/app/PdcApp.tsx b/app/PdcApp.tsx
+index 9ff08d3..b867536 100644
+--- a/app/PdcApp.tsx
++++ b/app/PdcApp.tsx
+@@ -1,7 +1,7 @@
+ "use client";
+ 
+ /* eslint-disable @typescript-eslint/no-explicit-any, @next/next/no-img-element, react-hooks/exhaustive-deps, react-hooks/purity, react-hooks/set-state-in-effect */
+-import { subscribeTeacherData, subscribeUnitTermSync, getOperationalEvidence, setRecentTechnicalIncidents } from "../lib/firebase-teacher-service";
++import { clearOperationalEvidence, getOperationalEvidence, hasPendingTeacherRealtimeUpdate, setRecentTechnicalIncidents, subscribeTeacherData, subscribeUnitTermSync } from "../lib/firebase-teacher-service";
+ import { getAcademicQueue, subscribeAcademicProgress, disposeAcademicQueues, readUnfinishedAnswer, persistAcademicEvent } from "../lib/firebase-academic-service";
+ import { confirmAcademicEvent } from "../lib/academic-confirmation";
+ import { hasConfirmedGrade, requireConfirmedGrade } from "../lib/grade-contract";
+@@ -35,6 +35,7 @@ import {
+ import {
+   assessmentScope, calculateStudentAssessment, defaultAssessmentPlan, normalizeAssessmentPlan, termLabel, type UnitTermChange,
+ } from "../lib/assessment";
++import type { Evidence } from "../lib/assessment-engine";
+ import { activityForRound } from "../lib/activity-variants";
+ import { localizeCurricularVisual, translateCurricularText as ct } from "../lib/curriculum-language";
+ import { buildTeacherPendingMatrix } from "../lib/unit-closure";
+@@ -2337,7 +2338,7 @@ function ProgressOverview({
+   const detailRequest = useRef(0);
+   const unit = curriculum.find((item) => item.id === unitId) || curriculum[0];
+   const unitAssessments = useMemo(() => new Map(students.map(student => [student.id, calculateStudentAssessment({
+-    attitudeWeight: 0, observations: [], ...assessmentContext, evidenceHistory: getOperationalEvidence(),
++    attitudeWeight: 0, observations: [], evidenceHistory: getOperationalEvidence(), ...assessmentContext,
+     studentId: student.id, scopeId: unit.id, progress,
+   })])), [students, progress, unit.id, assessmentContext]);
+   const sortedStudents = [...students].sort((a, b) => a.name.localeCompare(b.name, "ca"));
+@@ -2513,7 +2514,7 @@ function ProgressOverview({
+ }
+ 
+ function CurricularAssessment({
+-  students, progress, observations, attitudeWeight, assessmentPlan, unitAccess, unitGradingPolicy, pendingGradeAnswers, onSaveObservation, onSetTermClosed, closureSaving,
++  students, progress, observations, attitudeWeight, assessmentPlan, unitAccess, unitGradingPolicy, pendingGradeAnswers, evidenceHistory, onSaveObservation, onSetTermClosed, closureSaving,
+ }: {
+   students: Student[];
+   progress: TeacherProgress[];
+@@ -2523,6 +2524,7 @@ function CurricularAssessment({
+   unitAccess: UnitAccess[];
+   unitGradingPolicy: UnitGradingPolicy;
+   pendingGradeAnswers: PendingAnswer[];
++  evidenceHistory?: Evidence[];
+   onSaveObservation: (payload: { studentId: string; unitId: string; indicatorId: string; value: number; evidence: string }) => Promise<void>;
+   onSetTermClosed: (term: number, closed: boolean) => Promise<void>;
+   closureSaving: boolean;
+@@ -2550,7 +2552,7 @@ function CurricularAssessment({
+   });
+   const selectedStudentId = sortedStudents.some((item) => item.id === studentId) ? studentId : sortedStudents[0]?.id || "";
+   const selectedStudent = sortedStudents.find((item) => item.id === selectedStudentId);
+-  const selectedAssessment = calculateStudentAssessment({ evidenceHistory: getOperationalEvidence(),
++  const selectedAssessment = calculateStudentAssessment({ evidenceHistory: evidenceHistory ?? getOperationalEvidence(),
+     studentId: selectedStudentId,
+     scopeId,
+     progress,
+@@ -2613,7 +2615,7 @@ function CurricularAssessment({
+         `${strongest.length ? `Mostra més consolidació en ${strongest.join(" i ")}. ` : ""}` +
+         `${priorities.length ? `Convé continuar recollint evidències i reforçar ${priorities.join(" i ")}.` : ""} ` +
+         `Els registres organitzatius de puntualitat i material no s’han incorporat a la qualificació.`;
+-  const classAssessments = sortedStudents.map((student) => calculateStudentAssessment({ evidenceHistory: getOperationalEvidence(),
++  const classAssessments = sortedStudents.map((student) => calculateStudentAssessment({ evidenceHistory: evidenceHistory ?? getOperationalEvidence(),
+     studentId: student.id,
+     scopeId,
+     progress,
+@@ -2689,7 +2691,7 @@ function CurricularAssessment({
+       const { default: writeExcelFile } = await import("write-excel-file/browser");
+       const exportedAssessments = sortedStudents.map((student) => ({
+         student,
+-        assessment: calculateStudentAssessment({ evidenceHistory: getOperationalEvidence(),
++        assessment: calculateStudentAssessment({ evidenceHistory: evidenceHistory ?? getOperationalEvidence(),
+           studentId: student.id,
+           scopeId,
+           progress,
+@@ -3052,6 +3054,7 @@ function TeacherApp({ onExit }: { onExit: () => void }) {
+   const [progressOverview, setProgressOverview] = useState<TeacherProgress[]>([]);
+   const [reinforcementOverview, setReinforcementOverview] = useState<Reinforcement[]>([]);
+   const [observations, setObservations] = useState<TeacherObservation[]>([]);
++  const [operationalEvidence, setOperationalEvidence] = useState<Evidence[]>(() => getOperationalEvidence());
+   const [attitudeWeight, setAttitudeWeight] = useState(0);
+   const [unitGradingPolicy, setUnitGradingPolicy] = useState<UnitGradingPolicy>({});
+   const [unitPolicySaving, setUnitPolicySaving] = useState("");
+@@ -3080,7 +3083,9 @@ function TeacherApp({ onExit }: { onExit: () => void }) {
+   const [dashboardUpdatedAt, setDashboardUpdatedAt] = useState(0);
+   const [participationSaving, setParticipationSaving] = useState<Set<string>>(new Set());
+   const dashboardRefreshInFlight = useRef(false);
++  const dashboardRefreshQueued = useRef<{ includeUnits: boolean; force: boolean } | null>(null);
+   const dashboardLastRefresh = useRef(0);
++  const authorizedRef = useRef(false);
+ 
+   useEffect(() => {
+     let active = true;
+@@ -3105,47 +3110,71 @@ function TeacherApp({ onExit }: { onExit: () => void }) {
+     void restore();
+     return () => { active = false; clearTimeout(retry); };
+   }, []);
+-  const overviewAssessmentContext = useMemo(() => ({ plan: assessmentPlan, unitAccess, unitGradingPolicy, pendingAnswers: pendingGradeAnswers.map(({ event }) => ({ studentId: event.studentId, activityId: event.activityId })), observations }), [assessmentPlan, unitAccess, unitGradingPolicy, pendingGradeAnswers, observations]);
++  const overviewAssessmentContext = useMemo(() => ({ plan: assessmentPlan, unitAccess, unitGradingPolicy, pendingAnswers: pendingGradeAnswers.map(({ event }) => ({ studentId: event.studentId, activityId: event.activityId })), observations, evidenceHistory: operationalEvidence }), [assessmentPlan, unitAccess, unitGradingPolicy, pendingGradeAnswers, observations, operationalEvidence]);
+   const refreshDashboard = useCallback(async (includeUnits = false, force = false) => {
+     const now = Date.now();
+-    if (dashboardRefreshInFlight.current) return;
+-    if (!force && now - dashboardLastRefresh.current < 60000) return;
++    if (dashboardRefreshInFlight.current) {
++      dashboardRefreshQueued.current = {
++        includeUnits: Boolean(dashboardRefreshQueued.current?.includeUnits || includeUnits),
++        force: Boolean(dashboardRefreshQueued.current?.force || force),
++      };
++      return;
++    }
++    if (!force && !hasPendingTeacherRealtimeUpdate() && now - dashboardLastRefresh.current < 60000) return;
+     dashboardRefreshInFlight.current = true;
+     setDashboardRefreshing(true);
++    let nextRequest: { includeUnits: boolean; force: boolean } | null = { includeUnits, force };
+     try {
+-      const data = await apiCall("teacher_dashboard");
+-      setReviews(data.reviews || []);
+-      setIncidents(data.incidents || []);
+-      setTechnicalIncidents(data.technicalIncidents || []);
+-      setPendingGradeAnswers(data.pendingAnswers || []);
+-      setLockedProgress(data.lockedProgress || []);
+-      setProgressOverview(data.progressOverview || []);
+-      setReinforcementOverview(data.reinforcements || []);
+-      setObservations(data.observations || []);
+-      setAttitudeWeight(0);
+-      setAssessmentPlan(normalizeAssessmentPlan(data.assessmentPlan));
+-      setPedagogicalSettings(normalizePedagogicalSettings(data.pedagogicalSettings));
+-      setUnitGradingPolicy(normalizeUnitGradingPolicy(data.unitGradingPolicy));
+-      setDashboardStudents(data.students || []);
+-      if (data.classState) setClassState(data.classState);
+-      if (includeUnits) {
+-        setUnitAccess((current) => {
+-          const access = data.unitAccess || current;
+-
+-          return access;
+-        });
++      while (nextRequest && authorizedRef.current) {
++        const currentIncludeUnits = nextRequest.includeUnits;
++        nextRequest = null;
++        const data = await apiCall("teacher_dashboard");
++        if (!authorizedRef.current) break;
++        setReviews(data.reviews || []);
++        setIncidents(data.incidents || []);
++        setTechnicalIncidents(data.technicalIncidents || []);
++        setPendingGradeAnswers(data.pendingAnswers || []);
++        setLockedProgress(data.lockedProgress || []);
++        setProgressOverview(data.progressOverview || []);
++        setReinforcementOverview(data.reinforcements || []);
++        setObservations(data.observations || []);
++        setOperationalEvidence(Array.isArray(data.operationalEvidence) ? data.operationalEvidence : getOperationalEvidence());
++        setAttitudeWeight(0);
++        setAssessmentPlan(normalizeAssessmentPlan(data.assessmentPlan));
++        setPedagogicalSettings(normalizePedagogicalSettings(data.pedagogicalSettings));
++        setUnitGradingPolicy(normalizeUnitGradingPolicy(data.unitGradingPolicy));
++        setDashboardStudents(data.students || []);
++        if (data.classState) setClassState(data.classState);
++        if (currentIncludeUnits) {
++          setUnitAccess((current) => {
++            const access = data.unitAccess || current;
++
++            return access;
++          });
++        }
++        dashboardLastRefresh.current = Date.now();
++        setDashboardUpdatedAt(dashboardLastRefresh.current);
++        if (dashboardRefreshQueued.current && authorizedRef.current) {
++          nextRequest = dashboardRefreshQueued.current;
++          dashboardRefreshQueued.current = null;
++        }
+       }
+-      dashboardLastRefresh.current = Date.now();
+-      setDashboardUpdatedAt(dashboardLastRefresh.current);
+     } catch (reason) {
+       setTeacherNotice(reason instanceof Error ? reason.message : "No s'han pogut actualitzar les dades de Sheets.");
+     } finally {
++      dashboardRefreshQueued.current = null;
+       dashboardRefreshInFlight.current = false;
+       setDashboardRefreshing(false);
+     }
+   }, []);
+   useEffect(() => {
+-    if (!authorized) return;
++    authorizedRef.current = authorized;
++    if (!authorized) {
++      dashboardRefreshQueued.current = null;
++      clearOperationalEvidence();
++      setOperationalEvidence([]);
++      return;
++    }
+     const unsubscribe = subscribeLive((items) => setLive(items.sort((a, b) =>
+       String(a.studentName).localeCompare(String(b.studentName), "ca")
+     )));
+@@ -3190,7 +3219,7 @@ function TeacherApp({ onExit }: { onExit: () => void }) {
+   }, [authorized, refreshDashboard]);
+   useEffect(() => {
+     if (!authorized || !["progress", "matrix", "assessment", "reviews", "units", "settings"].includes(tab)) return;
+-    void refreshDashboard(tab === "units", false);
++    void refreshDashboard(tab === "units", tab === "assessment");
+   }, [authorized, tab, refreshDashboard]);
+   useEffect(() => {
+     if (!authorized || tab !== "reviews") return;
+@@ -3591,7 +3620,7 @@ function TeacherApp({ onExit }: { onExit: () => void }) {
+         <strong>{dashboardRefreshing ? (language === "es" ? "Actualizando…" : "Actualitzant…") : (language === "es" ? "↻ Actualizar datos" : "↻ Actualitzar dades")}</strong>
+         <small>{dashboardUpdatedAt ? `Última consulta: ${new Date(dashboardUpdatedAt).toLocaleTimeString(language === "es" ? "es-ES" : "ca-ES", { hour: "2-digit", minute: "2-digit" })}` : (language === "es" ? "Sheets se consulta solo cuando hace falta" : "Sheets es consulta només quan cal")}</small>
+       </button>
+-      <button className="logout-teacher" onClick={() => { clearTeacherToken(); onExit(); }}>{language === "es" ? "Cerrar sesión docente" : "Tancar sessió docent"}</button>
++      <button className="logout-teacher" onClick={() => { clearTeacherToken(); clearOperationalEvidence(); setOperationalEvidence([]); onExit(); }}>{language === "es" ? "Cerrar sesión docente" : "Tancar sessió docent"}</button>
+     </aside>
+     <main className="teacher-main">
+       {tab === "live" && <><header className="teacher-header"><div><span className="kicker">{language === "es" ? "SEGUIMIENTO EN TIEMPO REAL" : "SEGUIMENT EN TEMPS REAL"}</span><h1>{language === "es" ? "Qué está haciendo cada alumno" : "Què està fent cada alumne"}</h1><p>{connectedNow} {language === "es" ? "conectados ahora" : "connectats ara"}{minimizedNow ? ` · ${minimizedNow} ${language === "es" ? "no conectados, minimizados" : "no connectats, minimitzats"}` : ""}. {language === "es" ? "Solo se muestran la actividad, la respuesta y el estado; la teoría queda fuera de las tarjetas." : "Només es mostra activitat, resposta i estat; la teoria queda fora de les targetes."}</p><span className={`class-mode-status ${classProtectionActive ? "protected" : "free"}`}>{classProtectionActive ? `${language === "es" ? "Clase protegida · cambios recientes con autorización" : "Classe protegida · canvis recents amb autorització"} · ${classState.inactivityMinutes || 30} min` : (language === "es" ? "Modo libre · seguimiento activo sin restricciones de acceso" : "Mode lliure · seguiment actiu sense restriccions d’accés")}</span></div><div className="live-header-actions"><button className={`class-mode-button ${classProtectionActive ? "finish" : "start"}`} onClick={toggleClassProtection}>{classProtectionActive ? (language === "es" ? "Finalizar clase" : "Finalitzar classe") : (language === "es" ? "Iniciar clase" : "Iniciar classe")}</button><button className="overview-open" onClick={() => { setOverviewOpen(true); void refreshDashboard(false, false); }}>▦ {language === "es" ? "Resumen de la unidad actual" : "Resum de la unitat actual"}</button><div className="live-legend"><span><i className="fresh" />{language === "es" ? "Ha escrito" : "Ha escrit"} &lt; 2 min</span><span><i className="warm" />{language === "es" ? "Entre 2 y 5 min" : "Entre 2 i 5 min"}</span><span><i className="cold" />{language === "es" ? "Más de 5 min" : "Més de 5 min"}</span><span><i className="disconnected" />{language === "es" ? "No conectado" : "No connectat"}</span></div></div></header>
+@@ -3649,7 +3678,7 @@ function TeacherApp({ onExit }: { onExit: () => void }) {
+       </>}
+       {tab === "assessment" && teacherNotice && <div className="teacher-notice" role="status">{teacherNotice}<button onClick={() => setTeacherNotice("")}>×</button></div>}
+       {tab === "assessment" && unitTermChanges.length > 0 && <p role="status">{language === "es" ? "Guarda o descarta los cambios pendientes en Unidades antes de cerrar un trimestre." : "Guarda o descarta els canvis pendents en Unitats abans de tancar un trimestre."}</p>}
+-      {tab === "assessment" && <CurricularAssessment students={dashboardStudents} progress={progressOverview} observations={observations} attitudeWeight={attitudeWeight} assessmentPlan={assessmentPlan} unitAccess={unitAccess} unitGradingPolicy={unitGradingPolicy} pendingGradeAnswers={pendingGradeAnswers} onSaveObservation={saveObservation} onSetTermClosed={setTermClosed} closureSaving={closureSaving || unitTermsSaving || unitTermChanges.length > 0} />}
++      {tab === "assessment" && <CurricularAssessment students={dashboardStudents} progress={progressOverview} observations={observations} attitudeWeight={attitudeWeight} assessmentPlan={assessmentPlan} unitAccess={unitAccess} unitGradingPolicy={unitGradingPolicy} pendingGradeAnswers={pendingGradeAnswers} evidenceHistory={operationalEvidence} onSaveObservation={saveObservation} onSetTermClosed={setTermClosed} closureSaving={closureSaving || unitTermsSaving || unitTermChanges.length > 0} />}
+       {tab === "rubrics" && <Suspense fallback={<p>Carregant rúbriques…</p>}><TeacherRubrics students={dashboardStudents} /></Suspense>}
+       {tab === "matrix" && <><header className="teacher-header"><div><span className="kicker">{language === "es" ? "SEGUIMIENTO POR UNIDAD" : "SEGUIMENT PER UNITAT"}</span><h1>{t("matrixTitle", language)}</h1></div></header>
+         <div className="teacher-matrix"><table><thead><tr><th>{t("matrixStudentCol", language)}</th>{curriculum.map((unit) => <th key={unit.id}>U{String(unit.order).padStart(2, "0")}</th>)}</tr></thead><tbody>{pendingMatrix.rows.map((row) => <tr key={row.studentId}><th>{row.studentName}</th>{row.cells.map((cell) => <td key={cell.unitId}><button className={`matrix-cell matrix-${cell.status.toLowerCase()}`} onClick={() => setMatrixSelection(`${row.studentId}:${cell.unitId}`)}><strong>{cell.computedCount}/{cell.totalCount}</strong><small>{translateMatrixStatus(cell.status, language)} · {cell.submittedCount} {language === "es" ? "realizadas" : "realitzades"} · {cell.evaluatedCount} {language === "es" ? "evaluadas" : "avaluades"} · {cell.computedCount} {language === "es" ? "computadas" : "computades"} · {cell.pendingCount} {language === "es" ? "pendientes" : "pendents"} · {cell.reviewCount} {language === "es" ? "en revisión" : "en revisió"} · {cell.closedZeroCount} {language === "es" ? "cerradas con 0" : "tancades amb 0"}</small></button></td>)}</tr>)}</tbody></table></div>
+diff --git a/lib/firebase-teacher-service.ts b/lib/firebase-teacher-service.ts
+index 6fbacd0..b4d4dba 100644
+--- a/lib/firebase-teacher-service.ts
++++ b/lib/firebase-teacher-service.ts
+@@ -12,6 +12,73 @@ import { reconcileTechnicalIncidents } from "./technical-incidents";
+ import type { Evidence } from "./assessment-engine";
+ import { pendingAnswers } from "./answer-recovery";
+ import { normalizeUnitGradingPolicy } from "./unit-grading-policy";
++import { rubricOperationalEvidence } from "./rubric-service";
++import { extractRealScore } from "./unit-closure";
++
++export type ClosureResolutionContext = {
++  studentKey: string;
++  studentId: string;
++  evList: any[];
++  commands?: Record<string, any>;
++  management?: Record<string, any>;
++  backendGrades?: Record<string, any>;
++  progressByKey: Map<string, any>;
++};
++
++export function isSubmissionResolvedForClosure(event: any, ctx: ClosureResolutionContext): boolean {
++  const subId = String(event?.submissionId || "").trim();
++  if (!subId) return false;
++  const { studentKey, studentId, evList, commands = {}, management = {}, backendGrades = {}, progressByKey } = ctx;
++  const sameSubGraded = evList.some((other) =>
++    other.submissionId === subId && other.payload?.grade && other.payload.grade.status !== "review"
++    && Number.isFinite(Number(other.payload.grade.score)));
++  if (sameSubGraded) return true;
++
++  const bg = backendGrades?.[studentKey]?.[subId] || backendGrades?.[safeKey(studentId)]?.[subId];
++  const bgGrade = bg?.grade || bg;
++  if (bg && (!bg.studentId || bg.studentId === studentId) && (!bg.activityId || bg.activityId === event.activityId)
++    && (!bg.submissionId || bg.submissionId === subId)
++    && bgGrade && bgGrade.status !== "review" && !bgGrade.teacherReview && Number.isFinite(Number(bgGrade.score))) {
++    return true;
++  }
++
++  if (commands?.[`review-${safeKey(subId)}`]) return true;
++  const reviewedByCmd = Object.values<any>(commands || {}).some((cmd) =>
++    cmd?.action === "teacher_review"
++    && (cmd.payload?.reviewId === subId || cmd.payload?.submissionId === subId)
++    && (!cmd.result?.progress?.studentId || cmd.result.progress.studentId === studentId)
++    && (!cmd.result?.progress?.activityId || cmd.result.progress.activityId === event.activityId)
++    && (cmd.result?.saved === true || ["ACCEPTADA", "MODIFICADA"].includes(cmd.payload?.decision)));
++  if (reviewedByCmd) return true;
++
++  const mgmt = management?.[studentKey]?.[subId] || management?.[safeKey(studentId)]?.[subId];
++  if (mgmt?.resolution?.status === "RESOLVED"
++    && (!mgmt.activityId || mgmt.activityId === event.activityId)
++    && (!mgmt.submissionId || mgmt.submissionId === subId)) {
++    return true;
++  }
++
++  const evCreatedAt = Number(event.createdAt);
++  const row = event.activityId ? progressByKey.get(`${studentId}:${event.activityId}`) : null;
++  if (row && row.teacherOverrideScore !== null && row.teacherOverrideScore !== undefined
++    && row.lastGrade?.reviewedByTeacher === true && row.lastGrade?.submissionId === subId
++    && Number.isFinite(evCreatedAt) && evCreatedAt > 0 && stamp(row) >= evCreatedAt) {
++    return true;
++  }
++
++  const pendingSubmissionReview = evList.some((other) =>
++    other.submissionId === subId && other.payload?.grade?.status === "review" && other.payload?.grade?.teacherReview);
++  if (!pendingSubmissionReview && event.activityId && Number.isFinite(evCreatedAt) && evCreatedAt > 0) {
++    const superseded = evList.some((other) =>
++      other.activityId === event.activityId && other.submissionId !== subId
++      && Number.isFinite(Number(other.createdAt)) && Number(other.createdAt) > evCreatedAt
++      && (other.status === "PROCESSING"
++        || Boolean(other.payload?.grade && other.payload.grade.status !== "review" && Number.isFinite(Number(other.payload.grade.score)))));
++    if (superseded) return true;
++  }
++
++  return false;
++}
+ 
+ const actions = new Set(["teacher_dashboard", "teacher_progress_detail", "teacher_review", "teacher_save_observation",
+   "teacher_set_units", "teacher_set_unit_terms", "teacher_close_unit", "teacher_open_unit", "teacher_close_term", "teacher_open_term",
+@@ -22,7 +89,69 @@ const stamp = (row: any) => new Date(row?.updatedAt || 0).getTime() || 0;
+ const pendingUnitTermCommands = (commands: any) => Object.values<any>(commands || {})
+   .filter((command) => command.action === "teacher_set_unit_terms" && command.status !== "SYNCED");
+ let currentHistory: Evidence[] = [];
++let operationalHistorySeq = 0;
++let operationalHistoryCommittedSeq = 0;
++let operationalHistoryScope = "";
++let teacherRealtimeDirty = false;
++
++export const hasPendingTeacherRealtimeUpdate = () => teacherRealtimeDirty;
++
++function dedupeEvidence(items: Evidence[]): Evidence[] {
++  const byId = new Map<string, Evidence>();
++  for (const item of items) {
++    if (item && item.id) byId.set(item.id, item);
++  }
++  return [...byId.values()];
++}
++
+ export const getOperationalEvidence = () => currentHistory;
++export function clearOperationalEvidence() {
++  operationalHistoryCommittedSeq = ++operationalHistorySeq;
++  operationalHistoryScope = "";
++  teacherRealtimeDirty = false;
++  currentHistory = [];
++}
++
++function commitOperationalEvidence(scope: string, requestSeq: number, items: Evidence[]) {
++  if (scope !== operationalHistoryScope || requestSeq < operationalHistoryCommittedSeq) return currentHistory;
++  operationalHistoryCommittedSeq = requestSeq;
++  currentHistory = dedupeEvidence(items);
++  return currentHistory;
++}
++
++export function buildOperationalEvidence(dashboardEvidence: Evidence[] = [], rubricsData?: any, battlesHistory?: any): Evidence[] {
++  const combined: Evidence[] = [
++    ...dashboardEvidence,
++    ...rubricOperationalEvidence(rubricsData || { catalog: {}, assessments: {}, ratings: {} }),
++  ];
++  Object.values<any>(battlesHistory || {}).forEach((battle) => {
++    if (battle?.meta?.assessmentMode !== "WEIGHTED") return;
++    Object.values<any>(battle.players || {}).forEach((player) => {
++      // Only first answers to items tied to existing authored activities qualify.
++      const first = new Map<string, any>();
++      (player.responses || []).forEach((item: any) => { if (!first.has(item.questionId)) first.set(item.questionId, item); });
++      const responses = [...first.values()];
++      const references = new Map<string, { correct: number; total: number; fast: number }>();
++      responses.forEach((answer: any) => {
++        const activity = activityMap.get(answer.activityId);
++        if (!activity) return; // Vocabulary/theory items remain formative: no invented curricular mapping.
++        activity.alignment.criteria.forEach((ref) => {
++          const item = references.get(ref.id) || { correct: 0, total: 0, fast: 0 };
++          item.total++; item.correct += answer.correct ? 1 : 0; item.fast += answer.elapsedMs < 2000 ? 1 : 0;
++          references.set(ref.id, item);
++        });
++      });
++      references.forEach((item, criterionId) => {
++        const reliability = item.total < 3 ? 0 : item.fast / item.total > .5 ? .2 / .35 : 1;
++        combined.push({ id: `arena:${battle.meta.battleId}:${player.studentId}:${criterionId}`, studentId: player.studentId,
++          source: "ARENA", evidenceType: "ARENA", unitId: battle.meta.unitId, criteria: [{ id: criterionId, weight: 1 }],
++          score: 10 * item.correct / item.total, date: battle.finishedAt, reliability });
++      });
++    });
++  });
++  return dedupeEvidence(combined);
++}
++
+ let recentTechnicalIncidents: TechnicalIncident[] | null = null;
+ export function setRecentTechnicalIncidents(items: TechnicalIncident[]) {
+   recentTechnicalIncidents = items;
+@@ -33,8 +162,8 @@ export function mergeTeacherDashboard(state: any, events: any = {}) {
+   result.pendingAnswers = pendingAnswers(events);
+   result.technicalIncidents = reconcileTechnicalIncidents(recentTechnicalIncidents || result.technicalIncidents || [], events);
+   const rows = new Map<string, any>((result.progressOverview || []).map((row: any) => [`${row.studentId}:${row.activityId}`, row]));
+-  currentHistory = [...(result.evidenceHistory || [])];
+-  currentHistory.push(...adaptLegacyEvidence(result.answerHistory || []).evidence);
++  const evidenceHistory: Evidence[] = [...(result.evidenceHistory || [])];
++  evidenceHistory.push(...adaptLegacyEvidence(result.answerHistory || []).evidence);
+   Object.entries(events).forEach(([studentKey, items]: [string, any]) => {
+     progressFromEvents(items).forEach((row) => {
+       const studentId = Object.values<any>(items)[0]?.studentId || studentKey;
+@@ -55,7 +184,7 @@ export function mergeTeacherDashboard(state: any, events: any = {}) {
+         }];
+       }
+       if (!activity || !grade || grade.status === "review" || event.payload?.progress?.retryCounts === false) return;
+-      currentHistory.push({ id: `submission:${event.studentId}:${event.activityId}:${event.submissionId}`, studentId: event.studentId, source: "PDC3", activityId: activity.id,
++      evidenceHistory.push({ id: `submission:${event.studentId}:${event.activityId}:${event.submissionId}`, studentId: event.studentId, source: "PDC3", activityId: activity.id,
+         unitId: activity.unitId, evidenceType: activity.evidenceType, criteria: activity.alignment.criteria,
+         score: Number(grade.score), date: event.createdAt });
+     });
+@@ -64,6 +193,7 @@ export function mergeTeacherDashboard(state: any, events: any = {}) {
+     const key = `${studentId}:${activityId}`, previous = rows.get(key) || {};
+     if (stamp(update) >= stamp(previous)) rows.set(key, { ...previous, ...update, studentId });
+   }));
++  result.evidenceHistory = dedupeEvidence(evidenceHistory);
+   result.progressOverview = [...rows.values()];
+   result.lockedProgress = result.progressOverview.filter((item: any) => item.locked);
+   result.unitAccess = state?.unitAccess || result.unitAccess || [];
+@@ -87,7 +217,7 @@ export function reconcileUnitAccess(access: any[], plan: any) {
+ }
+ 
+ /** Pure reducer also used by tests. The command and its operational result commit together. */
+-export function applyTeacherAction(state: any, action: string, data: any, id: string, now: number, events: any = {}) {
++export function applyTeacherAction(state: any, action: string, data: any, id: string, now: number, events: any = {}, management: any = {}, backendGrades: any = {}) {
+   state = JSON.parse(JSON.stringify(state));
+   state.commands ||= {};
+   if (state.commands[id]) return { state, result: state.commands[id].result };
+@@ -142,11 +272,32 @@ export function applyTeacherAction(state: any, action: string, data: any, id: st
+         throw new Error("Espera que els canvis de trimestre se sincronitzen amb Sheets abans de tancar.");
+       }
+       const units = state.assessmentPlan.units.filter((item: any) => item.term === term).map((item: any) => item.unitId);
+-      const unresolved = Object.values<any>(events).some((items) => Object.values<any>(items).some((event) =>
+-        units.includes(event.unitId) && event.status === "PROCESSING" && !state.commands?.[`review-${safeKey(event.submissionId)}`] && !Object.values<any>(items).some((other) =>
+-          other.submissionId === event.submissionId && other.payload?.grade && other.payload.grade.status !== "review")));
+-      if (closed && unresolved) throw new Error("Hi ha respostes pendents de qualificació.");
+-      if (closed && dashboard.progressOverview.some((item: any) => units.includes(item.unitId) && ["review", "processing"].includes(item.status))) throw new Error("Resol les respostes pendents de revisió abans de tancar.");
++      const progressByKey = new Map<string, any>(dashboard.progressOverview.map((row: any) => [`${row.studentId}:${row.activityId}`, row]));
++      const openReviewKeys = new Set((dashboard.reviews || []).map((item: any) => `${item.studentId}:${item.activityId}`));
++      const unresolved = closed && Object.entries<any>(events).some(([studentKey, items]) => {
++        const evList = Object.values<any>(items || {});
++        return evList.some((event) => {
++          if (!units.includes(event.unitId) || event.status !== "PROCESSING") return false;
++          const studentId = event.studentId || studentKey;
++          return !isSubmissionResolvedForClosure(event, {
++            studentKey,
++            studentId,
++            evList,
++            commands: state.commands || {},
++            management,
++            backendGrades,
++            progressByKey,
++          });
++        });
++      });
++      if (unresolved) throw new Error("Hi ha respostes pendents de qualificació.");
++      if (closed && dashboard.progressOverview.some((item: any) => {
++        if (!units.includes(item.unitId)) return false;
++        const st = String(item.status || "").toLowerCase();
++        if (st === "processing") return true;
++        if (st !== "review") return false;
++        return openReviewKeys.has(`${item.studentId}:${item.activityId}`) || extractRealScore(item) === null;
++      })) throw new Error("Resol les respostes pendents de revisió abans de tancar.");
+       state.assessmentPlan.terms = state.assessmentPlan.terms.map((item: any) => item.term === term ? { ...item, closed } : item);
+     } else {
+       const unit = state.assessmentPlan.units.find((item: any) => item.unitId === data.unitId);
+@@ -217,7 +368,16 @@ export function applyTeacherAction(state: any, action: string, data: any, id: st
+ export async function firebaseTeacherAction(action: string, payload: any, backend: (action: string, payload?: any) => Promise<any>) {
+   const db = initFirebase();
+   if (!db) throw new Error("No s’ha pogut connectar amb el panell.");
+-  const ref = db.ref(firebasePath("teacherState"));
++  const scope = firebasePath("teacherState");
++  if (action === "teacher_dashboard" && operationalHistoryScope && operationalHistoryScope !== scope) {
++    clearOperationalEvidence();
++  }
++  const requestSeq = action === "teacher_dashboard" ? ++operationalHistorySeq : 0;
++  if (action === "teacher_dashboard") {
++    operationalHistoryScope = scope;
++    teacherRealtimeDirty = false;
++  }
++  const ref = db.ref(scope);
+   let state = (await ref.once("value")).val();
+   if (!state?.dashboard) {
+     // One explicit migration on first use; subsequent interactions never read Sheets.
+@@ -225,41 +385,18 @@ export async function firebaseTeacherAction(action: string, payload: any, backen
+     const saved = await ref.transaction((current: any) => current?.dashboard ? undefined : { dashboard, importedAt: Date.now() });
+     state = saved.snapshot.val() || (await ref.once("value")).val();
+   }
+-  const [eventsSnapshot, configSnapshot, battlesSnapshot, rubricsSnapshot, classSnapshot] = await Promise.all([
+-    db.ref(firebasePath("academic", "events")).once("value"), db.ref(firebasePath("assessmentConfig")).once("value"), db.ref(firebasePath("battles", "history")).once("value"), db.ref(firebasePath("rubrics")).once("value"), db.ref(firebasePath("classState")).once("value"),
++  const [eventsSnapshot, configSnapshot, battlesSnapshot, rubricsSnapshot, classSnapshot, managementSnapshot, backendGradesSnapshot] = await Promise.all([
++    db.ref(firebasePath("academic", "events")).once("value"), db.ref(firebasePath("assessmentConfig")).once("value"), db.ref(firebasePath("battles", "history")).once("value"), db.ref(firebasePath("rubrics")).once("value"), db.ref(firebasePath("classState")).once("value"), db.ref(firebasePath("academic", "pendingAnswerManagement")).once("value"), db.ref(firebasePath("academic", "backendGrades")).once("value"),
+   ]);
+   const events = eventsSnapshot.val() || {};
++  const management = managementSnapshot.val() || {};
++  const backendGrades = backendGradesSnapshot.val() || {};
+   setAssessmentConfig(configSnapshot.val());
+   if (action === "teacher_dashboard") {
+     const dashboard = mergeTeacherDashboard(state, events);
+     dashboard.classState = effectiveClassState(classSnapshot.val() || { active: false, classId: "" });
+-    const { rubricOperationalEvidence } = await import("./rubric-service");
+-    currentHistory.push(...rubricOperationalEvidence(rubricsSnapshot.val() || { catalog: {}, assessments: {}, ratings: {} }));
+-    Object.values<any>(battlesSnapshot.val() || {}).forEach((battle) => {
+-      if (battle.meta?.assessmentMode !== "WEIGHTED") return;
+-      Object.values<any>(battle.players || {}).forEach((player) => {
+-        // Only first answers to items tied to existing authored activities qualify.
+-        const first = new Map<string, any>();
+-        (player.responses || []).forEach((item: any) => { if (!first.has(item.questionId)) first.set(item.questionId, item); });
+-        const responses = [...first.values()];
+-        const references = new Map<string, { correct: number; total: number; fast: number }>();
+-        responses.forEach((answer: any) => {
+-          const activity = activityMap.get(answer.activityId);
+-          if (!activity) return; // Vocabulary/theory items remain formative: no invented curricular mapping.
+-          activity.alignment.criteria.forEach((ref) => {
+-            const item = references.get(ref.id) || { correct: 0, total: 0, fast: 0 };
+-            item.total++; item.correct += answer.correct ? 1 : 0; item.fast += answer.elapsedMs < 2000 ? 1 : 0;
+-            references.set(ref.id, item);
+-          });
+-        });
+-        references.forEach((item, criterionId) => {
+-          const reliability = item.total < 3 ? 0 : item.fast / item.total > .5 ? .2 / .35 : 1;
+-          currentHistory.push({ id: `arena:${battle.meta.battleId}:${player.studentId}:${criterionId}`, studentId: player.studentId,
+-            source: "ARENA", evidenceType: "ARENA", unitId: battle.meta.unitId, criteria: [{ id: criterionId, weight: 1 }],
+-            score: 10 * item.correct / item.total, date: battle.finishedAt, reliability });
+-        });
+-      });
+-    });
++    const operationalEvidence = buildOperationalEvidence(dashboard.evidenceHistory || [], rubricsSnapshot.val(), battlesSnapshot.val());
++    dashboard.operationalEvidence = commitOperationalEvidence(scope, requestSeq, operationalEvidence);
+     return dashboard;
+   }
+   if (action === "teacher_progress_detail") return { progress: mergeTeacherDashboard(state, events).progressOverview.find((row: any) => row.studentId === payload.studentId && row.activityId === payload.activityId) || null };
+@@ -267,7 +404,7 @@ export async function firebaseTeacherAction(action: string, payload: any, backen
+   let result: any;
+   await ref.transaction((current: any) => {
+     if (!current?.dashboard) return;
+-    const applied = applyTeacherAction(current, action, { ...payload }, id, Date.now(), events);
++    const applied = applyTeacherAction(current, action, { ...payload }, id, Date.now(), events, management, backendGrades);
+     result = applied.result;
+     return applied.state;
+   });
+@@ -278,10 +415,16 @@ export async function firebaseTeacherAction(action: string, payload: any, backen
+ export function subscribeTeacherData(callback: () => void) {
+   const db = initFirebase();
+   if (!db) return () => {};
+-  const refs = ["teacherState", "assessmentConfig", "classState"].map((section) => db.ref(firebasePath(section)));
++  const refs = ["teacherState", "assessmentConfig", "classState", "rubrics"].map((section) => db.ref(firebasePath(section)));
+   refs.push(db.ref(firebasePath("academic", "events")));
+   let timer: ReturnType<typeof setTimeout> | undefined;
+-  const listener = () => { clearTimeout(timer); timer = setTimeout(callback, 150); };
++  const listener = () => {
++    clearTimeout(timer);
++    timer = setTimeout(() => {
++      teacherRealtimeDirty = true;
++      callback();
++    }, 150);
++  };
+   refs.forEach((ref) => ref.on("value", listener));
+   return () => { clearTimeout(timer); refs.forEach((ref) => ref.off("value", listener)); };
+ }
+diff --git a/tests/assessment-evidence-continuity.test.mjs b/tests/assessment-evidence-continuity.test.mjs
+new file mode 100644
+index 0000000..6d76d6f
+--- /dev/null
++++ b/tests/assessment-evidence-continuity.test.mjs
+@@ -0,0 +1,524 @@
++import test from "node:test";
++import assert from "node:assert/strict";
++import { build } from "esbuild";
++import { memoryDatabase, loadWithFirebase } from "./support/firebase-memory.mjs";
++
++const assessmentBundle = await build({
++  entryPoints: ["lib/assessment.ts"],
++  bundle: true,
++  write: false,
++  platform: "node",
++  format: "esm",
++});
++const { calculateStudentAssessment, defaultAssessmentPlan, normalizeAssessmentPlan } = await import(
++  `data:text/javascript;base64,${Buffer.from(assessmentBundle.outputFiles[0].text).toString("base64")}`
++);
++
++function buildSeedState() {
++  const plan = defaultAssessmentPlan();
++  return {
++    dashboard: {
++      students: [{ id: "STU1", name: "Alumne Prova", participationCount: 0 }],
++      progressOverview: [
++        {
++          studentId: "STU1",
++          unitId: "u01",
++          activityId: "u01-01",
++          score: 6,
++          realScore: 6,
++          attempts: 1,
++          gradedAttempts: 1,
++          status: "partial",
++          locked: true,
++          updatedAt: "2026-10-01T10:00:00.000Z",
++        },
++        {
++          studentId: "STU1",
++          unitId: "u01",
++          activityId: "u01-08",
++          score: 5,
++          firstScore: 5,
++          attempts: 1,
++          gradedAttempts: 1,
++          status: "review",
++          updatedAt: "2026-10-01T11:00:00.000Z",
++        },
++      ],
++      unitAccess: plan.units.map((u, idx) => ({
++        unitId: u.unitId,
++        term: u.term,
++        enabled: idx < 5,
++        configuredEnabled: idx < 5,
++        current: idx === 0,
++        closed: false,
++        explicitlyClosed: false,
++        termClosed: false,
++      })),
++      observations: [
++        {
++          observationId: "obs-1",
++          studentId: "STU1",
++          studentName: "Alumne Prova",
++          unitId: "u01",
++          indicatorId: "CONSTANCIA",
++          value: 3,
++          qualifying: true,
++          criterionIds: ["MAT-8.1"],
++          date: "2026-10-05T10:00:00.000Z",
++        },
++      ],
++      reviews: [],
++      assessmentPlan: plan,
++    },
++    assessmentPlan: plan,
++  };
++}
++
++function buildRubricsFixture(level = "MOLT_CONSOLIDAT", includeSecondApp = true) {
++  const assessments = {
++    "app-dossier": {
++      assessmentId: "app-dossier",
++      rubricId: "rub-dossier",
++      rubricVersion: 1,
++      groupId: "TEST",
++      topic: "GLOBAL",
++      date: "2026-10-10",
++      evidenceType: "DOSSIER",
++      status: "ACTIVE",
++      snapshot: {
++        rubricId: "rub-dossier",
++        version: 1,
++        name: "Dossier",
++        topic: "GLOBAL",
++        evidenceType: "DOSSIER",
++        status: "ACTIVE",
++        createdAt: "2026-10-10T00:00:00Z",
++        updatedAt: "2026-10-10T00:00:00Z",
++        indicators: [
++          { indicatorId: "i1", name: "Ordre", criteria: ["MAT-1.1"], descriptors: {} },
++          { indicatorId: "i2", name: "Omitit", criteria: ["BG-1.1"], descriptors: {} },
++        ],
++      },
++      createdAt: "2026-10-10T00:00:00Z",
++      updatedAt: "2026-10-10T00:00:00Z",
++    },
++  };
++  const ratings = {
++    "app-dossier": {
++      STU1: {
++        i1: { assessmentId: "app-dossier", studentId: "STU1", indicatorId: "i1", levelId: level, revision: 1, updatedAt: "2026-10-10T00:00:00Z" },
++        i2: { assessmentId: "app-dossier", studentId: "STU1", indicatorId: "i2", levelId: "SENSE_INFORMACIO", revision: 1, updatedAt: "2026-10-10T00:00:00Z" },
++      },
++    },
++  };
++  if (includeSecondApp) {
++    assessments["app-oral"] = {
++      assessmentId: "app-oral",
++      rubricId: "rub-oral",
++      rubricVersion: 1,
++      groupId: "TEST",
++      topic: "u02",
++      date: "2026-10-15",
++      evidenceType: "ORAL_PRESENTATION",
++      status: "ACTIVE",
++      snapshot: {
++        rubricId: "rub-oral",
++        version: 1,
++        name: "Exposició oral",
++        topic: "u02",
++        evidenceType: "ORAL_PRESENTATION",
++        status: "ACTIVE",
++        createdAt: "2026-10-15T00:00:00Z",
++        updatedAt: "2026-10-15T00:00:00Z",
++        indicators: [{ indicatorId: "o1", name: "Claredat", criteria: ["MAT-6.2"], descriptors: {} }],
++      },
++      createdAt: "2026-10-15T00:00:00Z",
++      updatedAt: "2026-10-15T00:00:00Z",
++    };
++    ratings["app-oral"] = {
++      STU1: {
++        o1: { assessmentId: "app-oral", studentId: "STU1", indicatorId: "o1", levelId: "MOLT_CONSOLIDAT", revision: 1, updatedAt: "2026-10-15T00:00:00Z" },
++      },
++    };
++  }
++  return { catalog: {}, assessments, ratings };
++}
++
++test("totes les accions docents (inclòs tancament fallat i canvi de trimestres) preserven rúbriques i Arena", async () => {
++  const db = memoryDatabase();
++  const service = await loadWithFirebase("lib/firebase-teacher-service.ts", db);
++  const seed = buildSeedState();
++  await db.ref("GamificacioPDC/teacherState/TEST").set(seed);
++  await db.ref("GamificacioPDC/rubrics/TEST").set(buildRubricsFixture("MOLT_CONSOLIDAT", true));
++  await db.ref("GamificacioPDC/battles/TEST/history/b1").set({
++    meta: { battleId: "b1", unitId: "u01", assessmentMode: "WEIGHTED" },
++    finishedAt: Date.parse("2026-10-12T10:00:00.000Z"),
++    players: {
++      STU1: {
++        studentId: "STU1",
++        responses: [
++          { questionId: "q1", activityId: "u01-01", correct: true, elapsedMs: 3000 },
++          { questionId: "q2", activityId: "u01-01", correct: true, elapsedMs: 3000 },
++          { questionId: "q3", activityId: "u01-01", correct: false, elapsedMs: 3000 },
++        ],
++      },
++    },
++  });
++  await db.ref("GamificacioPDC/academic/TEST/events/STU1").set({
++    "sub-pending-answer": {
++      eventId: "sub-pending-answer",
++      submissionId: "sub-pending",
++      studentId: "STU1",
++      unitId: "u03",
++      activityId: "u03-07",
++      status: "PROCESSING",
++      createdAt: Date.parse("2026-11-05T10:00:00.000Z"),
++      payload: { answer: "resposta pendent", kind: "decision" },
++    },
++  });
++
++  const rejectBackend = () => { throw new Error("No backend call expected"); };
++  const dashboard = await service.firebaseTeacherAction("teacher_dashboard", {}, rejectBackend);
++  const initialOp = service.getOperationalEvidence();
++  assert.equal(initialOp.filter((e) => e.source === "RUBRIC").length, 2);
++  assert.equal(initialOp.filter((e) => e.source === "ARENA").length > 0, true);
++  assert.equal(dashboard.operationalEvidence.length, initialOp.length);
++
++  // Execute consecutive teacher actions inside 60s window
++  await service.firebaseTeacherAction("teacher_set_unit_terms", {
++    changes: [{ unitId: "u05", expectedTerm: 1, term: 2 }, { unitId: "u06", expectedTerm: 1, term: 2 }],
++  }, rejectBackend);
++  await db.ref("GamificacioPDC/teacherState/TEST/commands").once("value").then(async (snap) => {
++    const cmds = snap.val() || {};
++    for (const id of Object.keys(cmds)) {
++      await db.ref(`GamificacioPDC/teacherState/TEST/commands/${id}/status`).set("SYNCED");
++    }
++  });
++  await service.firebaseTeacherAction("teacher_set_units", { currentUnitId: "u01", enabledUnitIds: ["u01", "u02"] }, rejectBackend);
++  await service.firebaseTeacherAction("teacher_set_unit_grading_policy", { unitId: "u02", excludeUnattempted: true }, rejectBackend);
++  await service.firebaseTeacherAction("teacher_close_unit", { unitId: "u01" }, rejectBackend);
++  await service.firebaseTeacherAction("teacher_open_unit", { unitId: "u01" }, rejectBackend);
++  await service.firebaseTeacherAction("teacher_progress_detail", { studentId: "STU1", activityId: "u01-01" }, rejectBackend);
++  await service.firebaseTeacherAction("teacher_save_observation", { studentId: "STU1", unitId: "u01", indicatorId: "GESTIO_ERROR", value: 2 }, rejectBackend);
++
++  // Failed term closure due to pending answer in u03 MUST NOT wipe rubrics or Arena
++  await assert.rejects(
++    service.firebaseTeacherAction("teacher_close_term", { term: 1 }, rejectBackend),
++    /qualificació/,
++  );
++
++  const afterActions = service.getOperationalEvidence();
++  assert.equal(afterActions.filter((e) => e.source === "RUBRIC").length, 2);
++  assert.equal(afterActions.filter((e) => e.source === "ARENA").length, initialOp.filter((e) => e.source === "ARENA").length);
++  assert.equal(new Set(afterActions.map((e) => e.id)).size, afterActions.length);
++
++  // Also test mergeTeacherDashboard purity directly
++  const stateNow = db.read("GamificacioPDC/teacherState/TEST");
++  const eventsNow = db.read("GamificacioPDC/academic/TEST/events");
++  service.mergeTeacherDashboard(stateNow, eventsNow);
++  assert.equal(service.getOperationalEvidence().filter((e) => e.source === "RUBRIC").length, 2);
++
++  // Now check U05/U06 excluded and pending answer protected when T1 is closed in calculation
++  const planClosed = normalizeAssessmentPlan({
++    ...stateNow.assessmentPlan,
++    terms: stateNow.assessmentPlan.terms.map((t) => (t.term === 1 ? { ...t, closed: true } : t)),
++  });
++  const assessment = calculateStudentAssessment({
++    studentId: "STU1",
++    scopeId: "term:1",
++    progress: dashboard.progressOverview,
++    observations: dashboard.observations,
++    attitudeWeight: 0,
++    evidenceHistory: afterActions,
++    plan: planClosed,
++    unitAccess: stateNow.unitAccess,
++    unitGradingPolicy: stateNow.unitGradingPolicy,
++    pendingAnswers: [{ studentId: "STU1", activityId: "u03-07" }],
++  });
++  assert.equal(assessment.relevantUnits.some((u) => u.id === "u05" || u.id === "u06"), false);
++  const pendingRow = assessment.activityResults.find((r) => r.activity.id === "u03-07");
++  assert.equal(pendingRow.pendingGrade, true);
++  assert.equal(pendingRow.computableScore, null);
++  assert.equal(pendingRow.missingCountsAsZero, false);
++});
++
++test("subscripció reactiva a rubrics actualitza modificacions, eliminacions i neteja en tancar sessió", async () => {
++  const db = memoryDatabase();
++  const service = await loadWithFirebase("lib/firebase-teacher-service.ts", db);
++  await db.ref("GamificacioPDC/teacherState/TEST").set(buildSeedState());
++  await db.ref("GamificacioPDC/rubrics/TEST").set(buildRubricsFixture("INICIAL", true));
++
++  let notifications = 0;
++  const dispose = service.subscribeTeacherData(() => { notifications++; });
++  await new Promise((r) => setTimeout(r, 180));
++  const initialNotifs = notifications;
++  assert.ok(initialNotifs >= 1);
++
++  await service.firebaseTeacherAction("teacher_dashboard", {}, () => { throw new Error("Unexpected backend"); });
++  assert.equal(service.getOperationalEvidence().find((e) => e.assessmentId === "app-dossier")?.score, 2.5);
++
++  // Modify a rubric rating -> subscribeTeacherData must fire automatically
++  await db.ref("GamificacioPDC/rubrics/TEST/ratings/app-dossier/STU1/i1/levelId").set("MOLT_CONSOLIDAT");
++  await new Promise((r) => setTimeout(r, 200));
++  assert.ok(notifications > initialNotifs);
++
++  await service.firebaseTeacherAction("teacher_dashboard", {}, () => { throw new Error("Unexpected backend"); });
++  assert.equal(service.getOperationalEvidence().find((e) => e.assessmentId === "app-dossier")?.score, 10);
++
++  // Delete an application -> deleted evidence must NOT linger after refresh
++  await db.ref("GamificacioPDC/rubrics/TEST").set(buildRubricsFixture("MOLT_CONSOLIDAT", false));
++  await service.firebaseTeacherAction("teacher_dashboard", {}, () => { throw new Error("Unexpected backend"); });
++  assert.equal(service.getOperationalEvidence().some((e) => e.assessmentId === "app-oral"), false);
++  assert.equal(service.getOperationalEvidence().filter((e) => e.source === "RUBRIC").length, 1);
++
++  // Logout / session clear must wipe operational evidence and remove listeners cleanly
++  service.clearOperationalEvidence();
++  assert.deepEqual(service.getOperationalEvidence(), []);
++  dispose();
++  assert.equal(db.listenerCount(), 0);
++});
++
++test("refrescos concurrents fora d'ordre i error parcial de xarxa no degraden l'historial", async () => {
++  const db = memoryDatabase();
++  const service = await loadWithFirebase("lib/firebase-teacher-service.ts", db);
++  await db.ref("GamificacioPDC/teacherState/TEST").set(buildSeedState());
++  await db.ref("GamificacioPDC/rubrics/TEST").set(buildRubricsFixture("INICIAL", false));
++  await service.firebaseTeacherAction("teacher_dashboard", {}, () => { throw new Error("Unexpected"); });
++  assert.equal(service.getOperationalEvidence().find((e) => e.assessmentId === "app-dossier")?.score, 2.5);
++
++  // Simulate concurrent slow call vs fast newer call by wrapping db.ref once()
++  const origRef = db.ref;
++  let delayFirstRubricsRead = true;
++  db.ref = (path) => {
++    const r = origRef(path);
++    if (path === "GamificacioPDC/rubrics/TEST" && delayFirstRubricsRead) {
++      delayFirstRubricsRead = false;
++      const origOnce = r.once;
++      r.once = async () => {
++        const val = await origOnce();
++        await new Promise((res) => setTimeout(res, 120));
++        return val;
++      };
++    }
++    return r;
++  };
++
++  const slowCall = service.firebaseTeacherAction("teacher_dashboard", {}, () => { throw new Error("Unexpected"); });
++  await new Promise((res) => setTimeout(res, 10));
++  await origRef("GamificacioPDC/rubrics/TEST").set(buildRubricsFixture("MOLT_CONSOLIDAT", true));
++  const fastCall = service.firebaseTeacherAction("teacher_dashboard", {}, () => { throw new Error("Unexpected"); });
++  await fastCall;
++  await slowCall;
++  // Newer fastCall (MOLT_CONSOLIDAT = 10, 2 rubric apps) MUST NOT be overwritten by older slowCall (INICIAL = 2.5, 1 rubric app)
++  assert.equal(service.getOperationalEvidence().filter((e) => e.source === "RUBRIC").length, 2);
++  assert.equal(service.getOperationalEvidence().find((e) => e.assessmentId === "app-dossier")?.score, 10);
++
++  // Partial network error during refresh keeps last valid operational evidence
++  db.ref = (path) => {
++    const r = origRef(path);
++    if (path === "GamificacioPDC/rubrics/TEST") {
++      r.once = async () => { throw new Error("network down"); };
++    }
++    return r;
++  };
++  await assert.rejects(
++    service.firebaseTeacherAction("teacher_dashboard", {}, () => { throw new Error("Unexpected"); }),
++    /network down/,
++  );
++  assert.equal(service.getOperationalEvidence().filter((e) => e.source === "RUBRIC").length, 2);
++});
++
++test("guàrdia de tancament ignora bloquejos històrics resolts per ID però manté tots els bloquejos genuïns", async () => {
++  const { build: esbuild } = await import("esbuild");
++  const b = await esbuild({ entryPoints: ["lib/firebase-teacher-service.ts"], bundle: true, write: false, platform: "node", format: "esm" });
++  const { applyTeacherAction, isSubmissionResolvedForClosure } = await import(`data:text/javascript;base64,${Buffer.from(b.outputFiles[0].text).toString("base64")}`);
++
++  const baseState = buildSeedState();
++  // Seed already has u01-08 status: "review" WITH firstScore=5 and empty reviews=[].
++  // Historical false-blockers with explicit identifier-verified resolution:
++  // 1) u01-01 sub-1 with matching canonical entry in academic/backendGrades
++  // 2) u02-07 superseded-sub substituted by newer graded sub-2
++  // 3) u02-09 resolved-sub with ADMIN_RESOLVED in pendingAnswerManagement
++  const events = {
++    STU1: {
++      "bg-sub-answer": {
++        eventId: "bg-sub-answer",
++        submissionId: "bg-sub",
++        studentId: "STU1",
++        unitId: "u01",
++        activityId: "u01-01",
++        status: "PROCESSING",
++        createdAt: 1000,
++        payload: { answer: "antic" },
++      },
++      "superseded-answer": {
++        eventId: "superseded-answer",
++        submissionId: "superseded-sub",
++        studentId: "STU1",
++        unitId: "u02",
++        activityId: "u02-07",
++        status: "PROCESSING",
++        createdAt: 1000,
++        payload: { answer: "intent 1" },
++      },
++      "newer-answer": {
++        eventId: "newer-answer",
++        submissionId: "newer-sub",
++        studentId: "STU1",
++        unitId: "u02",
++        activityId: "u02-07",
++        status: "SYNCED",
++        createdAt: 2000,
++        payload: { answer: "intent 2" },
++      },
++      "newer-grade": {
++        eventId: "newer-grade",
++        submissionId: "newer-sub",
++        studentId: "STU1",
++        unitId: "u02",
++        activityId: "u02-07",
++        status: "SYNCED",
++        createdAt: 2001,
++        payload: { grade: { score: 8, status: "correct", feedback: "Bé" } },
++      },
++      "resolved-answer": {
++        eventId: "resolved-answer",
++        submissionId: "resolved-sub",
++        studentId: "STU1",
++        unitId: "u02",
++        activityId: "u02-09",
++        status: "PROCESSING",
++        createdAt: 1500,
++        payload: { answer: "" },
++      },
++    },
++  };
++  const management = {
++    STU1: {
++      "resolved-sub": { resolution: { status: "RESOLVED", disposition: "UNRECOVERABLE" } },
++    },
++  };
++  const backendGrades = {
++    STU1: {
++      "bg-sub": { studentId: "STU1", activityId: "u01-01", submissionId: "bg-sub", grade: { score: 6, status: "partial" } },
++    },
++  };
++
++  // All blockers above are legitimately resolved + stale u01-08 review row already has realScore -> closure MUST succeed!
++  const ok = applyTeacherAction(baseState, "teacher_close_term", { term: 1 }, "close-ok", 3000, events, management, backendGrades);
++  assert.equal(ok.state.assessmentPlan.terms.find((t) => t.term === 1).closed, true);
++
++  // Totes les invariants de la guàrdia:
++  // A) Primer intent qualificat + segon intent pendent -> BLOQUEJA (una nota anterior MAI resol un intent posterior!)
++  const firstGradedSecondPending = {
++    STU1: {
++      "a1-answer": { eventId: "a1-answer", submissionId: "a1", studentId: "STU1", unitId: "u01", activityId: "u01-01", status: "SYNCED", createdAt: 1000, payload: { answer: "intent 1" } },
++      "a1-grade": { eventId: "a1-grade", submissionId: "a1", studentId: "STU1", unitId: "u01", activityId: "u01-01", status: "SYNCED", createdAt: 1010, payload: { grade: { score: 6, status: "partial" } } },
++      "a2-answer": { eventId: "a2-answer", submissionId: "a2", studentId: "STU1", unitId: "u01", activityId: "u01-01", status: "PROCESSING", createdAt: 2000, payload: { answer: "intent 2 millorat" } },
++    },
++  };
++  assert.throws(() => applyTeacherAction(baseState, "teacher_close_term", { term: 1 }, "c1", 5000, firstGradedSecondPending, {}, {}), /qualificació/);
++
++  // B) Primer intent qualificat + segon intent qualificat -> PASSA
++  const firstGradedSecondGraded = structuredClone(firstGradedSecondPending);
++  firstGradedSecondGraded.STU1["a2-grade"] = { eventId: "a2-grade", submissionId: "a2", studentId: "STU1", unitId: "u01", activityId: "u01-01", status: "SYNCED", createdAt: 2010, payload: { grade: { score: 8, status: "correct" } } };
++  assert.equal(applyTeacherAction(baseState, "teacher_close_term", { term: 1 }, "c2", 5000, firstGradedSecondGraded, {}, {}).state.assessmentPlan.terms[0].closed, true);
++
++  // C) Primer intent pendent substituït per un segon intent qualificat -> PASSA; substituït per segon intent també pendent -> BLOQUEJA
++  const firstPendingSecondPending = {
++    STU1: {
++      "p1": { eventId: "p1", submissionId: "p1-sub", studentId: "STU1", unitId: "u03", activityId: "u03-05", status: "PROCESSING", createdAt: 1000, payload: { answer: "b1" } },
++      "p2": { eventId: "p2", submissionId: "p2-sub", studentId: "STU1", unitId: "u03", activityId: "u03-05", status: "PROCESSING", createdAt: 2000, payload: { answer: "b2" } },
++    },
++  };
++  assert.throws(() => applyTeacherAction(baseState, "teacher_close_term", { term: 1 }, "c3", 5000, firstPendingSecondPending, {}, {}), /qualificació/);
++  firstPendingSecondPending.STU1["p3-grade"] = { eventId: "p3-grade", submissionId: "p3-sub", studentId: "STU1", unitId: "u03", activityId: "u03-05", status: "SYNCED", createdAt: 3000, payload: { grade: { score: 7, status: "partial" } } };
++  assert.equal(applyTeacherAction(baseState, "teacher_close_term", { term: 1 }, "c4", 5000, firstPendingSecondPending, {}, {}).state.assessmentPlan.terms[0].closed, true);
++
++  // D) Sobreescriptura docent anterior al nou intent, o posterior sobre un submissionId DIFERENT, o simple metadada posterior -> BLOQUEJA
++  const overrideState = structuredClone(baseState);
++  overrideState.studentUpdates = {
++    STU1: {
++      "u04-08": {
++        studentId: "STU1", unitId: "u04", activityId: "u04-08",
++        score: 2, firstScore: 2, finalScore: 2, teacherOverrideScore: 2, status: "incorrect",
++        updatedAt: "2026-12-02T11:39:19.777Z",
++        lastGrade: { score: 2, status: "incorrect", reviewedByTeacher: true, submissionId: "sub-1" },
++      },
++    },
++  };
++  const secondAfterOverrideDiffSub = {
++    STU1: {
++      "s2": { eventId: "s2-answer", submissionId: "sub-2", studentId: "STU1", unitId: "u04", activityId: "u04-08", status: "PROCESSING", createdAt: new Date("2026-12-01T10:36:26.925Z").getTime(), payload: { answer: "nova resposta diferent" } },
++    },
++  };
++  // Even though updatedAt (Dec 2) > createdAt (Dec 1) and teacherOverrideScore exists, lastGrade.submissionId is "sub-1" != "sub-2" -> MUST BLOCK!
++  assert.throws(() => applyTeacherAction(overrideState, "teacher_close_term", { term: 1 }, "c5", 5000, secondAfterOverrideDiffSub, {}, {}), /qualificació/);
++
++  // Matching teacher override submissionId + timestamp >= createdAt -> PASSES!
++  const matchingOverrideState = structuredClone(overrideState);
++  matchingOverrideState.studentUpdates.STU1["u04-08"].lastGrade.submissionId = "sub-2";
++  assert.equal(applyTeacherAction(matchingOverrideState, "teacher_close_term", { term: 1 }, "c6", 5000, secondAfterOverrideDiffSub, {}, {}).state.assessmentPlan.terms[0].closed, true);
++
++  // Earlier override (updatedAt < createdAt) even on same row -> MUST BLOCK!
++  const earlierOverrideState = structuredClone(matchingOverrideState);
++  earlierOverrideState.studentUpdates.STU1["u04-08"].updatedAt = "2026-11-30T10:00:00.000Z";
++  assert.throws(() => applyTeacherAction(earlierOverrideState, "teacher_close_term", { term: 1 }, "c7", 5000, secondAfterOverrideDiffSub, {}, {}), /qualificació/);
++
++  // Posterior metadata update without teacher review (reviewedByTeacher !== true) -> MUST BLOCK!
++  const metadataOnlyState = structuredClone(matchingOverrideState);
++  metadataOnlyState.studentUpdates.STU1["u04-08"].lastGrade.reviewedByTeacher = false;
++  assert.throws(() => applyTeacherAction(metadataOnlyState, "teacher_close_term", { term: 1 }, "c8", 5000, secondAfterOverrideDiffSub, {}, {}), /qualificació/);
++
++  // E) Resolució administrativa només afecta el seu submissionId (no un altre intent pendent)
++  const adminPrevOnly = {
++    STU1: {
++      "r1": { eventId: "r1", submissionId: "old-admin", studentId: "STU1", unitId: "u02", activityId: "u02-09", status: "PROCESSING", createdAt: 1000, payload: { answer: "" } },
++      "r2": { eventId: "r2", submissionId: "new-pending", studentId: "STU1", unitId: "u02", activityId: "u02-09", status: "PROCESSING", createdAt: 2000, payload: { answer: "nova entrega" } },
++    },
++  };
++  assert.throws(
++    () => applyTeacherAction(baseState, "teacher_close_term", { term: 1 }, "c9", 5000, adminPrevOnly, { STU1: { "old-admin": { resolution: { status: "RESOLVED" } } } }, {}),
++    /qualificació/,
++  );
++
++  // F) backendGrades només resol si el submissionId coincidix (un altre submissionId NO resol l'intent pendent)
++  assert.throws(
++    () => applyTeacherAction(baseState, "teacher_close_term", { term: 1 }, "c10", 5000, secondAfterOverrideDiffSub, {}, { STU1: { "sub-1": { studentId: "STU1", activityId: "u04-08", submissionId: "sub-1", grade: { score: 7, status: "partial" } } } }),
++    /qualificació/,
++  );
++  assert.equal(
++    applyTeacherAction(baseState, "teacher_close_term", { term: 1 }, "c11", 5000, secondAfterOverrideDiffSub, {}, { STU1: { "sub-2": { studentId: "STU1", activityId: "u04-08", submissionId: "sub-2", grade: { score: 7, status: "partial" } } } }).state.assessmentPlan.terms[0].closed,
++    true,
++  );
++
++  // G) Timestamps absents, 0, NaN o coincidents NO marquen com a substituït ni resolt
++  for (const [label, tOld, tNew] of [["absent", undefined, 2000], ["zero", 0, 2000], ["NaN", "invalid", 2000], ["equal", 2000, 2000]]) {
++    const ambEvs = {
++      STU1: {
++        "e1": { eventId: "e1", submissionId: "s-old", studentId: "STU1", unitId: "u03", activityId: "u03-07", status: "PROCESSING", createdAt: tOld, payload: { answer: "a" } },
++        "e2": { eventId: "e2", submissionId: "s-new", studentId: "STU1", unitId: "u03", activityId: "u03-07", status: "SYNCED", createdAt: tNew, payload: { grade: { score: 8, status: "correct" } } },
++      },
++    };
++    assert.throws(() => applyTeacherAction(baseState, "teacher_close_term", { term: 1 }, `c-ts-${label}`, 5000, ambEvs, {}, {}), /qualificació/);
++    assert.equal(isSubmissionResolvedForClosure(ambEvs.STU1.e1, { studentKey: "STU1", studentId: "STU1", evList: Object.values(ambEvs.STU1), progressByKey: new Map() }), false);
++  }
++
++  // H) EXPLICIT_NO_ANSWER, text recuperable i històrica sense context continuen bloquejant i NO es convertixen en zeros
++  for (const [kind, payload] of [
++    ["explicit_blank", { answer: "", submissionMode: "EXPLICIT_NO_ANSWER", explicitConfirmation: true, recoveryContext: { schemaVersion: "PDC_ANSWER_CONTEXT_V1" } }],
++    ["recoverable_text", { answer: "resposta amb text", recoveryContext: { schemaVersion: "PDC_ANSWER_CONTEXT_V1" } }],
++    ["legacy_no_ctx", { answer: "resposta octubre sense context" }],
++  ]) {
++    const ev = { STU1: { "k-ans": { eventId: "k-ans", submissionId: `sub-${kind}`, studentId: "STU1", unitId: "u03", activityId: "u03-06", status: "PROCESSING", createdAt: 4000, payload } } };
++    assert.throws(() => applyTeacherAction(baseState, "teacher_close_term", { term: 1 }, `c-${kind}`, 5000, ev, {}, {}), /qualificació/);
++    const asses = calculateStudentAssessment({
++      studentId: "STU1", scopeId: "term:1", progress: baseState.dashboard.progressOverview, observations: [], attitudeWeight: 0,
++      plan: baseState.assessmentPlan, unitAccess: baseState.unitAccess,
++      pendingAnswers: [{ studentId: "STU1", activityId: "u03-06" }],
++    });
++    const act = asses.activityResults.find((a) => a.activity.id === "u03-06");
++    assert.equal(act.pendingGrade, true);
++    assert.equal(act.closureScore, null);
++  }
++});

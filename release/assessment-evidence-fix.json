@@ -1,0 +1,54 @@
+{
+  "basePublicCommit": "77d8f37d3b70dcbb9c445ac932456fc36a89dbd6",
+  "baseSourceCommit": "b029d1e2a5a59fce8cc6245a04911066f5747528",
+  "sourceCommit": "6ccf1636d677f7acc2c1453abc90a22b13019955",
+  "supersededRejectedCandidate": "6e8e2cb1c36f38bf9b404f11c07156cec48fbf66",
+  "rollbackPublicCommit": "77d8f37d3b70dcbb9c445ac932456fc36a89dbd6",
+  "rollbackBackendVersion": 31,
+  "backendChanges": false,
+  "firebaseRulesChanges": false,
+  "frontendFiles": {
+    "index.html": "1ea8ec00faf34fadbac43c30fb85be97776ef9f28ce40d8dbd16d3f045dd222e",
+    "assets/PdcApp-DrNmqCNa.js": "aab8415580c837d86fe7c83e9b5d7c5119f1212364d1d9de62e0db89a71e4ae3",
+    "assets/TeacherRubrics-BXBkaRHO.js": "2810a6bbfbb29c469e7ae5cabe6afc7e0de837e9d3a4963a91eb5e1827ff0f97",
+    "assets/assessment-Xh7fMiTA.js": "8e1c66aa1280b3119cfdf73a62ec63b08a361e1187d4983ad853a4698e5cb4f7",
+    "assets/assessment-config-C-1kSJ0l.js": "b958507553d2fd5af3cc59c520a701c9fd8ca3a2cd34fc80198c7dcbdce5ac9b",
+    "assets/assessment-mF4MMXrj.js": "b33f7bd57fc34f6fe6874c63ed9e31a6e70d8e23e48f9709bce22e76f4c77f2d",
+    "assets/browser-DHWb5Z59.js": "bd97aff3d52f1c752ae5ace3337b662759c8e3deb7eb2babaafc9c666e9c76f0",
+    "assets/class-session-BYD1Rmrv.js": "81a69e9971d6ab356d4cbd395cf698848aa3d30557721e584a616a0d60cdf9e2",
+    "assets/class-session-CHsQeU4s.js": "28b5eeaaea862300bf731ffb9adf4680a9d34d420826023d511ee0230a2a18ef",
+    "assets/firebase-academic-service-CR3SgsfN.js": "fa09f817b81369ae509caa8470620e45e87071983dc7d4a8d6287410b18f29bd",
+    "assets/firebase-academic-service-D9Z2Zv-x.js": "2edd7f286084e84194431bacf51ba6303ab405dcf899946fb2eed4a90094c680",
+    "assets/firebase-teacher-service-BYTg-MT7.js": "429eba3a9dc339929d2f0a80a815c6fa601d8fca65be94348f3f27e3049162e5",
+    "assets/firebase-teacher-service-CIp4ZLLj.js": "a5bf5480adc5d834a9fb499de59a3a340a8cc3c623271f36188c10ce1e887ec1",
+    "assets/index-BhsAXIkN.css": "4c0206fa5900094faf31890bda08e6b7df14d307668e4701eb117c9214b76ee2",
+    "assets/index-CcPGWbIk.js": "364f6e3b7958130b45b1111edbfe8f7d69a68b52e2d31cd4d0de7fb7dcd00b5e",
+    "assets/jsx-runtime-CprWHY5X.js": "fdd698a227a5742a5f88a5a0544ace23feec5e1daa245dac5db08ebf4da8d881",
+    "assets/pending-qualification-hash-BZIecEtA.js": "426a2463bcc25e6473614bcbeb1e4805dc3896ea2b1079136e0a16faec4922f5",
+    "assets/preload-helper-2ej06EnG.js": "2f8a57aecfda9c30a9e1e5b32d55c33dc107941c5a3c87a003017d6eccc0847a",
+    "assets/rubric-service-BjPSLrm4.js": "2129b8d2505f56065c610c18dbf00086cb6ade4fe92330b9032ada54a124077b",
+    "assets/rubric-workbook-DskMlFcU.js": "5b532a9b811a2178a055b78a65415834e99336fef0e1945ba6463c4756b6eb06",
+    "assets/rubrics-C93EmPYt.js": "15304a875e15c7886182f68b0a18c84868c217618a8751a5589020a83107008c",
+    "assets/services-D482tXAU.js": "805e9d4051014f41c711ccac8056092eb0ae8569ac7df643a055b73e2d401123"
+  },
+  "codeGsSha256LF": {
+    "apps-script/Code.gs": "0fb8148ba2f051cda165b49ee2f46f70e70867c843b5b9d93be8ea7ba0db53fd",
+    "APPSCRIPT/Code.gs": "0fb8148ba2f051cda165b49ee2f46f70e70867c843b5b9d93be8ea7ba0db53fd"
+  },
+  "sourcePatch": {
+    "path": "release/assessment-evidence-fix.patch",
+    "sha256": "a4e51ac736ebb021b11475489d6ebcd6b6e2eefd500c2d8109021a98fbcf858e",
+    "files": {
+      "app/PdcApp.tsx": "44d60cb79cf5f08cf11f22a9945fd19f72b131f41abca9c15eb6a7459d8ef5ff",
+      "lib/firebase-teacher-service.ts": "e0637407128d140e8f8fec7725d9d51810e60d19ecf08231683609ee1187e7da",
+      "tests/assessment-evidence-continuity.test.mjs": "f735f95c649b238d141e1bd647459de1957ea466894937360c7dde2db3962137"
+    }
+  },
+  "preservedPublicFiles": {
+    "config.js": "0b2cb057050716e5433e80691e7ccda6857b471abe430131bca5e83b58a01481",
+    "firebase-config.js": "29840f1afc1b7f9bf798f26dfbfd35cb9f3a7c5255e51813dcad346b18333d19",
+    "firebase-rules.json": "150ce4be2673a4cb7f96ee1ef71f2e257b0be346e579d898e4a1f722a4a0ca8f",
+    "public/firebase-rules.json": "150ce4be2673a4cb7f96ee1ef71f2e257b0be346e579d898e4a1f722a4a0ca8f",
+    "math-render.js": "b255d70e7390b6c59aa65f1c49512ac43d7718eacfec62b84f18b8020c2989c7"
+  }
+}
