@@ -5177,6 +5177,7 @@ function pdcProjectTeacherCommand_(command, state) {
     case "teacher_approve_correction": return pdcTeacherApproveCorrection_(data);
     case "teacher_set_unit_grading_policy": return pdcProjectUnitGradingPolicy_(data, new Date(command.createdAt));
     case "teacher_set_units": return pdcTeacherSetUnits_(data);
+    case "teacher_set_unit_terms": return pdcProjectUnitTerms_(data.changes, state.assessmentPlan);
     case "teacher_set_pedagogical_settings": return pdcTeacherSetPedagogicalSettings_(data);
     case "teacher_close_unit": case "teacher_open_unit": {
       var unit = pdcObjects_(PDC_SHEETS.UNITS).filter(function(row) { return pdcText_(row.UnitatId) === data.unitId; })[0];
@@ -5193,6 +5194,38 @@ function pdcProjectTeacherCommand_(command, state) {
     }
     default: throw new Error("Accio docent desconeguda");
   }
+}
+
+function pdcProjectUnitTerms_(changes, plan) {
+  if (!Array.isArray(changes) || !changes.length) throw new Error("Canvi de trimestre no valid");
+  var sheet = pdcSheet_(PDC_SHEETS.UNITS);
+  var column = pdcHeaders_(sheet).indexOf("Trimestre") + 1;
+  if (!column) throw new Error("Falta la columna Trimestre");
+  var units = pdcObjects_(PDC_SHEETS.UNITS);
+  var seen = {};
+  var edits = changes.map(function(change) {
+    if (!change || !/^u[0-9]{2}$/.test(change.unitId) || seen[change.unitId] ||
+        [1, 2, 3].indexOf(change.term) < 0 || [1, 2, 3].indexOf(change.expectedTerm) < 0) {
+      throw new Error("Canvi de trimestre no valid");
+    }
+    seen[change.unitId] = true;
+    var rows = units.filter(function(row) { return pdcText_(row.UnitatId) === change.unitId; });
+    if (rows.length !== 1) throw new Error("La unitat ha de tindre una fila unica en Sheets");
+    var current = plan && Array.isArray(plan.units) && plan.units.filter(function(unit) {
+      return unit && unit.unitId === change.unitId;
+    })[0];
+    if (!current || [1, 2, 3].indexOf(current.term) < 0) throw new Error("Falta el trimestre operatiu");
+    // A reattempt always projects the latest assignment, even if an old command failed.
+    return { cell: sheet.getRange(rows[0]._row, column), term: current.term };
+  });
+  edits.forEach(function(edit) {
+    if (Number(edit.cell.getValue()) !== edit.term) edit.cell.setValue(edit.term);
+  });
+  SpreadsheetApp.flush();
+  if (edits.some(function(edit) { return Number(edit.cell.getValue()) !== edit.term; })) {
+    throw new Error("No s'ha pogut verificar el trimestre en Sheets");
+  }
+  delete PDC_OBJECTS_CACHE[PDC_SHEETS.UNITS];
 }
 
 /** Permanent Sheets catalogue and operational Firebase copy. All projection keys are idempotent. */

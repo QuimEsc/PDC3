@@ -1,0 +1,58 @@
+{
+  "basePublicCommit": "2eed007bb07955f39571a3df02980d2ed69889dc",
+  "baseSourceCommit": "b857fc7f39eb2b3501168640c0ffec4e4dad56b9",
+  "sourceCommit": "b029d1e2a5a59fce8cc6245a04911066f5747528",
+  "rollbackBackendVersion": 30,
+  "frontendFiles": {
+    "index.html": "1ba201854b7a5f313d1e94518f249329da802d25dd393d06d7001d882014e03c",
+    "assets/assessment-config-3Uv8yF1N.js": "b958507553d2fd5af3cc59c520a701c9fd8ca3a2cd34fc80198c7dcbdce5ac9b",
+    "assets/assessment-gejnA8pW.js": "ca24f886efc234ce1eb0d3a530e6f0e0d5cb682f26b7636bb4d335eeb8e43907",
+    "assets/assessment-kWWeHf8H.js": "f478a2d52578aacf1d1429ff29f8c2a53f2709f627d225f32dbde32ba906c70a",
+    "assets/browser-CLDcmV-j.js": "bd97aff3d52f1c752ae5ace3337b662759c8e3deb7eb2babaafc9c666e9c76f0",
+    "assets/class-session-Cs5fdf27.js": "a6b66e657484d5f13cea30a9b4855533af180fafc75e0feb3fddc9c84206fc0b",
+    "assets/class-session-DVAQgbJU.js": "28b5eeaaea862300bf731ffb9adf4680a9d34d420826023d511ee0230a2a18ef",
+    "assets/firebase-academic-service-Cer_3mBL.js": "6ba3e1b5e17e11fb803e3514207415cfdc45aaf7e1c446849231bc28425522e6",
+    "assets/firebase-academic-service-DUE9oSPt.js": "a16cabad8c484fa61a623e8a51806f7dec9a7fb631fc3414386c1278fc17c679",
+    "assets/firebase-teacher-service-C45vtFTb.js": "b3aecbdac0438f05556da4bb99560e3db1f9517d94dbf55782f42d6ea373263f",
+    "assets/firebase-teacher-service-CaDK7FRj.js": "67ea524568c759e2219d45e418ad92196430442cd41091171597fc467c40c191",
+    "assets/index-BhsAXIkN.css": "4c0206fa5900094faf31890bda08e6b7df14d307668e4701eb117c9214b76ee2",
+    "assets/index-MW1mtYI3.js": "5408d90700e2d8f6d325d173e53b52c01659e7599bc61051418b2bc1204f7cb2",
+    "assets/jsx-runtime-CprWHY5X.js": "fdd698a227a5742a5f88a5a0544ace23feec5e1daa245dac5db08ebf4da8d881",
+    "assets/PdcApp-CiyA6CPV.js": "e8fd453bef197534ff6fbdbe512c56a42ae9f78568abb87ac362dacead1100b8",
+    "assets/pending-qualification-hash-BeEYXQiD.js": "426a2463bcc25e6473614bcbeb1e4805dc3896ea2b1079136e0a16faec4922f5",
+    "assets/preload-helper-2ej06EnG.js": "2f8a57aecfda9c30a9e1e5b32d55c33dc107941c5a3c87a003017d6eccc0847a",
+    "assets/rubric-service-Cwxn-87U.js": "cdd946fc4ae57fefd1dffa6d9b0bc993d72ae6470d22f7792281dc2c962079b3",
+    "assets/rubric-service-DR6bJ4XM.js": "a73023cdb640d1aac2daae6e857ba1614eba9e0516d71cce3e731dc06498d853",
+    "assets/rubric-workbook-BW0iDZk8.js": "bab78c4ffa043771052277f7f6754d57fbc69746bb43e0062cf44805673cd505",
+    "assets/rubrics-CU7D18i4.js": "767a4d3d22fba214f2b053c972b603a1819e4349544926fd6db7bbbed8c96315",
+    "assets/services-BNuCPeZ9.js": "3ee20c564dfd18be36d9de66ac1efae24904d926c84d4737bab2d6d3c02e3fc5",
+    "assets/TeacherRubrics-DqRmTefc.js": "eaf47e82b1a8ca460e6254f383a5250b2953b7702efebef82fdb13abe0cb90be"
+  },
+  "codeGsSha256LF": {
+    "apps-script/Code.gs": "0fb8148ba2f051cda165b49ee2f46f70e70867c843b5b9d93be8ea7ba0db53fd",
+    "APPSCRIPT/Code.gs": "0fb8148ba2f051cda165b49ee2f46f70e70867c843b5b9d93be8ea7ba0db53fd"
+  },
+  "sourcePatch": {
+    "path": "release/teacher-unit-terms.patch",
+    "sha256": "c19881a95991b471e6441c204fba04c9792315d170ccd51bd8d0468e139c26dc",
+    "files": {
+      "APPSCRIPT/Code.gs": "0fb8148ba2f051cda165b49ee2f46f70e70867c843b5b9d93be8ea7ba0db53fd",
+      "app/PdcApp.tsx": "1069e9271a9a6f8475bb456271e67bec3cb0c7f7d5d1f9bc3da04cc18eddb736",
+      "app/globals.css": "1e13a994003fda57d3685189482347049ddac453a10d92f06d4dbb0a66dadc0d",
+      "apps-script/Code.gs": "0fb8148ba2f051cda165b49ee2f46f70e70867c843b5b9d93be8ea7ba0db53fd",
+      "lib/assessment.ts": "66b312f531d20537fa333f31f8023c536ffcf1e202957c76bd6e8b09015ee660",
+      "lib/firebase-teacher-service.ts": "cb908331236095d51dc6244632cb7d622de941be1ecdf7555c4fc35b6f1d349c",
+      "lib/services.ts": "399b9606922b28ca34e33e830845435b7419b093119f9fc4e201248192fefbae",
+      "tests/assessment-closure.test.mjs": "3c7234d46ab417d75938061e43cb6c6ac2ccf5b3292c7ba2bc400301363c0224",
+      "tests/firebase-teacher.test.mjs": "f4ac0e8a36da16f19cccec09f41a7142ae219a32bb4f1b58a7358a373f2aefbb",
+      "tests/teacher-projection.test.mjs": "1c1b1160e9348472e8997ef3c5986295eb97f0d8c4b0279fa0aa9dd3fa8fe5ea"
+    }
+  },
+  "preservedPublicFiles": {
+    "config.js": "93fb04c8fe782b2dc6ca589ac6ce9d8345894b7668649350c26aaa900201307a",
+    "firebase-config.js": "dde51b8da8cdfc6ef6916db3785b56aadb5a51826a779e93a6cf0edea7561e6c",
+    "firebase-rules.json": "150ce4be2673a4cb7f96ee1ef71f2e257b0be346e579d898e4a1f722a4a0ca8f",
+    "math-render.js": "5330561f8a62030efd1d4b4fe433eb5ba17faccfd717d0e629593ad607ebabd5"
+  },
+  "firebaseRulesChanges": false
+}

@@ -1,0 +1,510 @@
+diff --git a/APPSCRIPT/Code.gs b/APPSCRIPT/Code.gs
+index 8f1f2ce..9f4dd7c 100644
+--- a/APPSCRIPT/Code.gs
++++ b/APPSCRIPT/Code.gs
+@@ -5177,6 +5177,7 @@ function pdcProjectTeacherCommand_(command, state) {
+     case "teacher_approve_correction": return pdcTeacherApproveCorrection_(data);
+     case "teacher_set_unit_grading_policy": return pdcProjectUnitGradingPolicy_(data, new Date(command.createdAt));
+     case "teacher_set_units": return pdcTeacherSetUnits_(data);
++    case "teacher_set_unit_terms": return pdcProjectUnitTerms_(data.changes, state.assessmentPlan);
+     case "teacher_set_pedagogical_settings": return pdcTeacherSetPedagogicalSettings_(data);
+     case "teacher_close_unit": case "teacher_open_unit": {
+       var unit = pdcObjects_(PDC_SHEETS.UNITS).filter(function(row) { return pdcText_(row.UnitatId) === data.unitId; })[0];
+@@ -5195,6 +5196,38 @@ function pdcProjectTeacherCommand_(command, state) {
+   }
+ }
+ 
++function pdcProjectUnitTerms_(changes, plan) {
++  if (!Array.isArray(changes) || !changes.length) throw new Error("Canvi de trimestre no valid");
++  var sheet = pdcSheet_(PDC_SHEETS.UNITS);
++  var column = pdcHeaders_(sheet).indexOf("Trimestre") + 1;
++  if (!column) throw new Error("Falta la columna Trimestre");
++  var units = pdcObjects_(PDC_SHEETS.UNITS);
++  var seen = {};
++  var edits = changes.map(function(change) {
++    if (!change || !/^u[0-9]{2}$/.test(change.unitId) || seen[change.unitId] ||
++        [1, 2, 3].indexOf(change.term) < 0 || [1, 2, 3].indexOf(change.expectedTerm) < 0) {
++      throw new Error("Canvi de trimestre no valid");
++    }
++    seen[change.unitId] = true;
++    var rows = units.filter(function(row) { return pdcText_(row.UnitatId) === change.unitId; });
++    if (rows.length !== 1) throw new Error("La unitat ha de tindre una fila unica en Sheets");
++    var current = plan && Array.isArray(plan.units) && plan.units.filter(function(unit) {
++      return unit && unit.unitId === change.unitId;
++    })[0];
++    if (!current || [1, 2, 3].indexOf(current.term) < 0) throw new Error("Falta el trimestre operatiu");
++    // A reattempt always projects the latest assignment, even if an old command failed.
++    return { cell: sheet.getRange(rows[0]._row, column), term: current.term };
++  });
++  edits.forEach(function(edit) {
++    if (Number(edit.cell.getValue()) !== edit.term) edit.cell.setValue(edit.term);
++  });
++  SpreadsheetApp.flush();
++  if (edits.some(function(edit) { return Number(edit.cell.getValue()) !== edit.term; })) {
++    throw new Error("No s'ha pogut verificar el trimestre en Sheets");
++  }
++  delete PDC_OBJECTS_CACHE[PDC_SHEETS.UNITS];
++}
++
+ /** Permanent Sheets catalogue and operational Firebase copy. All projection keys are idempotent. */
+ function pdcRubricUpsert_(sheetName, keyField, keyValue, fields) {
+   var existing = pdcObjects_(sheetName).filter(function(row) { return pdcText_(row[keyField]) === keyValue; })[0];
+diff --git a/app/PdcApp.tsx b/app/PdcApp.tsx
+index 822a4f3..9ff08d3 100644
+--- a/app/PdcApp.tsx
++++ b/app/PdcApp.tsx
+@@ -1,7 +1,7 @@
+ "use client";
+ 
+ /* eslint-disable @typescript-eslint/no-explicit-any, @next/next/no-img-element, react-hooks/exhaustive-deps, react-hooks/purity, react-hooks/set-state-in-effect */
+-import { subscribeTeacherData, getOperationalEvidence, setRecentTechnicalIncidents } from "../lib/firebase-teacher-service";
++import { subscribeTeacherData, subscribeUnitTermSync, getOperationalEvidence, setRecentTechnicalIncidents } from "../lib/firebase-teacher-service";
+ import { getAcademicQueue, subscribeAcademicProgress, disposeAcademicQueues, readUnfinishedAnswer, persistAcademicEvent } from "../lib/firebase-academic-service";
+ import { confirmAcademicEvent } from "../lib/academic-confirmation";
+ import { hasConfirmedGrade, requireConfirmedGrade } from "../lib/grade-contract";
+@@ -33,7 +33,7 @@ import {
+   specificCompetencies, workHabitIndicators,
+ } from "../lib/curricular-alignment";
+ import {
+-  assessmentScope, calculateStudentAssessment, defaultAssessmentPlan, normalizeAssessmentPlan, termLabel,
++  assessmentScope, calculateStudentAssessment, defaultAssessmentPlan, normalizeAssessmentPlan, termLabel, type UnitTermChange,
+ } from "../lib/assessment";
+ import { activityForRound } from "../lib/activity-variants";
+ import { localizeCurricularVisual, translateCurricularText as ct } from "../lib/curriculum-language";
+@@ -1606,6 +1606,7 @@ function StudentApp({ initialSession, onTeacher }: { initialSession: StudentSess
+   const [streak, setStreak] = useState(0);
+   const [unitAccess, setUnitAccess] = useState<UnitAccess[]>(curriculum.map((item, index) => ({ unitId: item.id, enabled: index === 0, current: index === 0 })));
+   const [assessmentPlan, setAssessmentPlan] = useState<AssessmentPlan>(defaultAssessmentPlan);
++  const termByUnit = useMemo(() => new Map(assessmentPlan.units.map((item) => [item.unitId, item.term])), [assessmentPlan.units]);
+   const [pedagogicalSettings, setPedagogicalSettings] = useState<PedagogicalSettings>({ ...DEFAULT_PEDAGOGICAL_SETTINGS });
+   const [profileOpen, setProfileOpen] = useState(false);
+   const [rewardCelebration, setRewardCelebration] = useState<RewardCelebration | null>(null);
+@@ -2157,7 +2158,7 @@ function StudentApp({ initialSession, onTeacher }: { initialSession: StudentSess
+     const activityIndex = Math.max(0, unit.activities.findIndex((item) => item.id === activity.id));
+     const nextActivity = unit.activities[activityIndex + 1];
+     const policy = assessmentPlan.activities.find((item) => item.activityId === activity.id);
+-    const activityTerm = assessmentPlan.units.find((item) => item.unitId === activity.unitId)?.term || unit.term;
++    const activityTerm = termByUnit.get(activity.unitId) ?? unit.term;
+     const termClosed = assessmentPlan.terms.some((item) => item.term === activityTerm && item.closed);
+     return (
+       <>
+@@ -2195,7 +2196,7 @@ function StudentApp({ initialSession, onTeacher }: { initialSession: StudentSess
+     {view === "map" ? <main className="map-page">
+       <header className="map-hero"><div><span className="kicker">{language === "es" ? "RUTA DE APRENDIZAJE" : "RUTA D’APRENENTATGE"}</span><h1>{language === "es" ? "Laboratorio de decisiones" : "Laboratori de decisions"}</h1><p>{language === "es" ? "18 unidades conectan matemáticas y ciencias con problemas relevantes." : "18 unitats connecten matemàtiques, biologia, geologia, física i química amb problemes que importen."}</p></div><div className="progress-ring"><strong>{completed.size}</strong><span>de {curriculumStats.activities}</span></div></header>
+       {[1, 2, 3].map((term) => <section className="term-section" key={term}><div className="term-title"><span>TRIMESTRE {term}</span><i /></div><div className="unit-grid">
+-        {curriculum.filter((item) => item.term === term).map((item) => {
++        {curriculum.filter((item) => (termByUnit.get(item.id) ?? item.term) === term).map((item) => {
+           const done = item.activities.filter((entry) => completed.has(entry.id)).length;
+           const access = unitAccess.find((entry) => entry.unitId === item.id);
+           return <button disabled={!access?.enabled} className={`unit-card ${access?.current ? "current" : ""} ${!access?.enabled ? "locked" : ""}`} style={{ "--unit": item.color } as React.CSSProperties} key={item.id} onClick={() => openUnit(item)}>
+@@ -2206,7 +2207,7 @@ function StudentApp({ initialSession, onTeacher }: { initialSession: StudentSess
+       </div></section>)}
+     </main> : <main className="unit-page">
+       <button className="text-button" type="button" onClick={() => setView("map")}>{language === "es" ? "← Volver a la ruta" : "← Tornar a la ruta"}</button>
+-      <header className="unit-hero" style={{ "--unit": unit.color } as React.CSSProperties}><div className="unit-big-icon">{unit.icon}</div><div><span className="kicker">UNITAT {String(unit.order).padStart(2, "0")} · TRIMESTRE {unit.term}</span><h1>{ct(unit.title, language)}</h1><p>{ct(unit.subtitle, language)}</p><div className="unit-storyline"><small>{ct(unit.storyline.title, language)}</small><strong>{ct(unit.storyline.question, language)}</strong></div><div className="area-tags">{unit.areas.map((area) => <span key={area}>{ct(area, language)}</span>)}</div></div></header>
++      <header className="unit-hero" style={{ "--unit": unit.color } as React.CSSProperties}><div className="unit-big-icon">{unit.icon}</div><div><span className="kicker">UNITAT {String(unit.order).padStart(2, "0")} · TRIMESTRE {termByUnit.get(unit.id) ?? unit.term}</span><h1>{ct(unit.title, language)}</h1><p>{ct(unit.subtitle, language)}</p><div className="unit-storyline"><small>{ct(unit.storyline.title, language)}</small><strong>{ct(unit.storyline.question, language)}</strong></div><div className="area-tags">{unit.areas.map((area) => <span key={area}>{ct(area, language)}</span>)}</div></div></header>
+       <Theory unit={unit} />
+       <section className="activities-section"><div className="section-heading"><div><span className="kicker">{language === "es" ? "PONLO EN PRÁCTICA" : "POSA-HO EN JOC"}</span><h2>{language === "es" ? "Actividades de la unidad" : "Activitats de la unitat"}</h2></div><p>{language === "es" ? "Objetivos, datos, modelos, argumentos y decisiones." : "Objectius, dades, models, arguments i decisions. Cada format avalua una destresa diferent."}</p></div>
+         <div className="activity-list">{unit.activities.map((item, index) => {
+@@ -3054,6 +3055,12 @@ function TeacherApp({ onExit }: { onExit: () => void }) {
+   const [attitudeWeight, setAttitudeWeight] = useState(0);
+   const [unitGradingPolicy, setUnitGradingPolicy] = useState<UnitGradingPolicy>({});
+   const [unitPolicySaving, setUnitPolicySaving] = useState("");
++  const [unitTermDrafts, setUnitTermDrafts] = useState<Record<string, UnitTermChange>>({});
++  const [unitTermsSaving, setUnitTermsSaving] = useState(false);
++  const [unitTermSync, setUnitTermSync] = useState<"pending" | "error" | "synced">("synced");
++  useEffect(() => {
++    if (authorized) return subscribeUnitTermSync(setUnitTermSync);
++  }, [authorized]);
+   const [assessmentPlan, setAssessmentPlan] = useState<AssessmentPlan>(defaultAssessmentPlan());
+   const [pedagogicalSettings, setPedagogicalSettings] = useState<PedagogicalSettings>({ ...DEFAULT_PEDAGOGICAL_SETTINGS });
+   const [settingsSaving, setSettingsSaving] = useState(false);
+@@ -3300,6 +3307,23 @@ function TeacherApp({ onExit }: { onExit: () => void }) {
+     setUnitAccess(saved);
+     await publishUnitAccess(saved);
+   };
++  const unitTermChanges = Object.values(unitTermDrafts).filter((entry) => entry.term !== entry.expectedTerm);
++  const saveUnitTerms = async () => {
++    if (unitTermsSaving || !unitTermChanges.length) return;
++    setUnitTermsSaving(true);
++    setTeacherNotice("");
++    try {
++      const data = await apiCall("teacher_set_unit_terms", { changes: unitTermChanges });
++      setAssessmentPlan(normalizeAssessmentPlan(data.assessmentPlan));
++      setUnitAccess(data.unitAccess);
++      setUnitTermDrafts({});
++      setTeacherNotice(language === "es" ? "Trimestres guardados en la web." : "Trimestres guardats en la web.");
++    } catch (reason) {
++      setTeacherNotice(reason instanceof Error ? reason.message : "No s’han pogut guardar els trimestres.");
++    } finally {
++      setUnitTermsSaving(false);
++    }
++  };
+   const saveUnitGradingPolicy = async (unitId: string, excludeUnattempted: boolean) => {
+     if (unitPolicySaving) return;
+     setUnitPolicySaving(unitId);
+@@ -3624,16 +3648,38 @@ function TeacherApp({ onExit }: { onExit: () => void }) {
+         </section>}
+       </>}
+       {tab === "assessment" && teacherNotice && <div className="teacher-notice" role="status">{teacherNotice}<button onClick={() => setTeacherNotice("")}>×</button></div>}
+-      {tab === "assessment" && <CurricularAssessment students={dashboardStudents} progress={progressOverview} observations={observations} attitudeWeight={attitudeWeight} assessmentPlan={assessmentPlan} unitAccess={unitAccess} unitGradingPolicy={unitGradingPolicy} pendingGradeAnswers={pendingGradeAnswers} onSaveObservation={saveObservation} onSetTermClosed={setTermClosed} closureSaving={closureSaving} />}
++      {tab === "assessment" && unitTermChanges.length > 0 && <p role="status">{language === "es" ? "Guarda o descarta los cambios pendientes en Unidades antes de cerrar un trimestre." : "Guarda o descarta els canvis pendents en Unitats abans de tancar un trimestre."}</p>}
++      {tab === "assessment" && <CurricularAssessment students={dashboardStudents} progress={progressOverview} observations={observations} attitudeWeight={attitudeWeight} assessmentPlan={assessmentPlan} unitAccess={unitAccess} unitGradingPolicy={unitGradingPolicy} pendingGradeAnswers={pendingGradeAnswers} onSaveObservation={saveObservation} onSetTermClosed={setTermClosed} closureSaving={closureSaving || unitTermsSaving || unitTermChanges.length > 0} />}
+       {tab === "rubrics" && <Suspense fallback={<p>Carregant rúbriques…</p>}><TeacherRubrics students={dashboardStudents} /></Suspense>}
+       {tab === "matrix" && <><header className="teacher-header"><div><span className="kicker">{language === "es" ? "SEGUIMIENTO POR UNIDAD" : "SEGUIMENT PER UNITAT"}</span><h1>{t("matrixTitle", language)}</h1></div></header>
+         <div className="teacher-matrix"><table><thead><tr><th>{t("matrixStudentCol", language)}</th>{curriculum.map((unit) => <th key={unit.id}>U{String(unit.order).padStart(2, "0")}</th>)}</tr></thead><tbody>{pendingMatrix.rows.map((row) => <tr key={row.studentId}><th>{row.studentName}</th>{row.cells.map((cell) => <td key={cell.unitId}><button className={`matrix-cell matrix-${cell.status.toLowerCase()}`} onClick={() => setMatrixSelection(`${row.studentId}:${cell.unitId}`)}><strong>{cell.computedCount}/{cell.totalCount}</strong><small>{translateMatrixStatus(cell.status, language)} · {cell.submittedCount} {language === "es" ? "realizadas" : "realitzades"} · {cell.evaluatedCount} {language === "es" ? "evaluadas" : "avaluades"} · {cell.computedCount} {language === "es" ? "computadas" : "computades"} · {cell.pendingCount} {language === "es" ? "pendientes" : "pendents"} · {cell.reviewCount} {language === "es" ? "en revisión" : "en revisió"} · {cell.closedZeroCount} {language === "es" ? "cerradas con 0" : "tancades amb 0"}</small></button></td>)}</tr>)}</tbody></table></div>
+         {pendingMatrix.rows.flatMap((row) => row.cells).filter((cell) => `${cell.studentId}:${cell.unitId}` === matrixSelection).map((cell) => <section className="matrix-detail" key={matrixSelection}><h2>{cell.studentName} · {curriculum.find((unit) => unit.id === cell.unitId)?.title ? ct(curriculum.find((unit) => unit.id === cell.unitId)!.title, language) : cell.unitId}</h2><ul>{cell.activities.map((activity) => <li key={activity.activityId}><span>{activityById.get(activity.activityId)?.title ? ct(activityById.get(activity.activityId)!.title, language) : activity.activityId}</span><strong>{translateMatrixStatus(activity.status, language)}</strong><small>{activity.effectiveScore === null ? (language === "es" ? "Sin nota" : "Sense nota") : `${activity.effectiveScore}/10`}</small></li>)}</ul></section>)}
+       </>}
+       {tab === "units" && <><header className="teacher-header"><div><span className="kicker">{tr("CONTROL DEL RECORREGUT", language)}</span><h1>{tr("Unitats visibles i habilitades", language)}</h1><p>{language === "es" ? "El alumnado ve todas las unidades y puede entrar en las habilitadas." : "L’alumnat veu totes les unitats. Només pot entrar en les habilitades i la unitat actual queda destacada."}</p></div></header>
++        {teacherNotice && <div className="teacher-notice" role="status">{teacherNotice}<button onClick={() => setTeacherNotice("")}>×</button></div>}
++        <div className="unit-term-controls">
++          <button type="button" className="primary-button" disabled={!dashboardUpdatedAt || unitTermsSaving || !unitTermChanges.length} onClick={() => void saveUnitTerms()}>Guardar trimestres</button>
++          {unitTermChanges.length > 0 && <button type="button" disabled={unitTermsSaving} onClick={() => setUnitTermDrafts({})}>{language === "es" ? "Descartar cambios" : "Descartar canvis"}</button>}
++          {!isDemo() && <small role="status">{unitTermSync === "error"
++            ? (language === "es" ? "Sheets no ha confirmado el cambio. La sincronización se reintentará." : "Sheets no ha confirmat el canvi. La sincronització es reintentarà.")
++            : unitTermSync === "pending"
++              ? (language === "es" ? "Sincronización con Sheets pendiente." : "Sincronització amb Sheets pendent.")
++              : (language === "es" ? "Sin cambios de trimestre pendientes en Sheets." : "Sense canvis de trimestre pendents en Sheets.")}</small>}
++        </div>
+         <div className="unit-control-list">{curriculum.map((item) => {
+           const access = unitAccess.find((entry) => entry.unitId === item.id) || { unitId: item.id, enabled: false, current: false };
+-          return <article className={access.current ? "current" : ""} key={item.id}><span style={{ background: item.color }}>{item.icon}</span><div><small>UNITAT {String(item.order).padStart(2, "0")} · T{access.term || teacherTermByUnit.get(item.id) || item.term}</small><strong>{ct(item.title, language)}</strong></div><label><input type="checkbox" checked={access.enabled} disabled={access.current || access.closed} onChange={(event) => setUnitAccess((current) => current.map((entry) => entry.unitId === item.id ? { ...entry, enabled: event.target.checked } : entry))} /> {t("unitEnabled", language)}</label><button onClick={() => setUnitAccess((current) => current.map((entry) => ({ ...entry, current: entry.unitId === item.id, enabled: entry.unitId === item.id ? true : entry.enabled })))}>{access.current ? t("unitCurrent", language) : t("makeCurrent", language)}</button><button disabled={closureSaving || access.termClosed} onClick={() => void setUnitClosed(item.id, !access.closed)}>{access.closed ? t("reopenUnit", language) : t("closeUnit", language)}</button><label className="unit-grading-policy"><input type="checkbox" checked={unitGradingPolicy[item.id]?.excludeUnattempted === true} disabled={Boolean(unitPolicySaving)} onChange={event => void saveUnitGradingPolicy(item.id, event.target.checked)} />{language === "es" ? "No contar las no realizadas" : "No comptar les no fetes"}</label></article>;
++          const term = teacherTermByUnit.get(item.id) ?? item.term;
++          const termClosed = assessmentPlan.terms.some((entry) => entry.term === term && entry.closed);
++          return <article className={access.current ? "current" : ""} key={item.id}><span style={{ background: item.color }}>{item.icon}</span><div><small>UNITAT {String(item.order).padStart(2, "0")} · T{term}</small><strong>{ct(item.title, language)}</strong><label>
++            Trimestre
++            <select aria-label={`Trimestre U${String(item.order).padStart(2, "0")}`} value={unitTermDrafts[item.id]?.term ?? term} disabled={!dashboardUpdatedAt || unitTermsSaving || termClosed}
++              onChange={(event) => {
++                const target = Number(event.target.value) as UnitTermChange["term"];
++                setUnitTermDrafts((drafts) => ({ ...drafts, [item.id]: { unitId: item.id, expectedTerm: drafts[item.id]?.expectedTerm ?? term, term: target } }));
++              }}>
++              {assessmentPlan.terms.map((entry) => <option key={entry.term} value={entry.term} disabled={entry.closed && entry.term !== term}>{entry.term}{entry.closed ? (language === "es" ? " · Cerrado" : " · Tancat") : ""}</option>)}
++            </select>
++          </label></div><label><input type="checkbox" checked={access.enabled} disabled={access.current || access.closed} onChange={(event) => setUnitAccess((current) => current.map((entry) => entry.unitId === item.id ? { ...entry, enabled: event.target.checked } : entry))} /> {t("unitEnabled", language)}</label><button onClick={() => setUnitAccess((current) => current.map((entry) => ({ ...entry, current: entry.unitId === item.id, enabled: entry.unitId === item.id ? true : entry.enabled })))}>{access.current ? t("unitCurrent", language) : t("makeCurrent", language)}</button><button disabled={closureSaving || access.termClosed} onClick={() => void setUnitClosed(item.id, !access.closed)}>{access.closed ? t("reopenUnit", language) : t("closeUnit", language)}</button><label className="unit-grading-policy"><input type="checkbox" checked={unitGradingPolicy[item.id]?.excludeUnattempted === true} disabled={Boolean(unitPolicySaving)} onChange={event => void saveUnitGradingPolicy(item.id, event.target.checked)} />{language === "es" ? "No contar las no realizadas" : "No comptar les no fetes"}</label></article>;
+         })}</div><button className="primary-button unit-save" onClick={() => saveUnitAccess(unitAccess)}>{t("saveAvailability", language)}</button>
+       </>}
+       {tab === "settings" && <><header className="teacher-header"><div><span className="kicker">{tr("CONFIGURACIÓ D'ACTIVITATS", language)}</span><h1>{t("settingsTitle", language)}</h1></div></header>
+diff --git a/app/globals.css b/app/globals.css
+index 4026378..a9ade94 100644
+--- a/app/globals.css
++++ b/app/globals.css
+@@ -809,6 +809,8 @@ h1, h2, h3, p { margin-top: 0; }
+ .badge-shelf b { position: absolute; top: 7px; right: 8px; }
+ 
+ /* Controls docents */
++.unit-term-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; margin-bottom: 1rem; }
++.unit-control-list select { padding: .3rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: white; }
+ .unit-control-list { display: grid; gap: 9px; }
+ .unit-control-list article { display: grid; grid-template-columns: 44px 1fr auto auto; align-items: center; gap: 12px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 14px; background: white; }
+ .unit-control-list article.current { border: 2px solid #e76f51; background: #fff3eb; box-shadow: 0 8px 22px rgba(231,111,81,.14); }
+diff --git a/apps-script/Code.gs b/apps-script/Code.gs
+index 8f1f2ce..9f4dd7c 100644
+--- a/apps-script/Code.gs
++++ b/apps-script/Code.gs
+@@ -5177,6 +5177,7 @@ function pdcProjectTeacherCommand_(command, state) {
+     case "teacher_approve_correction": return pdcTeacherApproveCorrection_(data);
+     case "teacher_set_unit_grading_policy": return pdcProjectUnitGradingPolicy_(data, new Date(command.createdAt));
+     case "teacher_set_units": return pdcTeacherSetUnits_(data);
++    case "teacher_set_unit_terms": return pdcProjectUnitTerms_(data.changes, state.assessmentPlan);
+     case "teacher_set_pedagogical_settings": return pdcTeacherSetPedagogicalSettings_(data);
+     case "teacher_close_unit": case "teacher_open_unit": {
+       var unit = pdcObjects_(PDC_SHEETS.UNITS).filter(function(row) { return pdcText_(row.UnitatId) === data.unitId; })[0];
+@@ -5195,6 +5196,38 @@ function pdcProjectTeacherCommand_(command, state) {
+   }
+ }
+ 
++function pdcProjectUnitTerms_(changes, plan) {
++  if (!Array.isArray(changes) || !changes.length) throw new Error("Canvi de trimestre no valid");
++  var sheet = pdcSheet_(PDC_SHEETS.UNITS);
++  var column = pdcHeaders_(sheet).indexOf("Trimestre") + 1;
++  if (!column) throw new Error("Falta la columna Trimestre");
++  var units = pdcObjects_(PDC_SHEETS.UNITS);
++  var seen = {};
++  var edits = changes.map(function(change) {
++    if (!change || !/^u[0-9]{2}$/.test(change.unitId) || seen[change.unitId] ||
++        [1, 2, 3].indexOf(change.term) < 0 || [1, 2, 3].indexOf(change.expectedTerm) < 0) {
++      throw new Error("Canvi de trimestre no valid");
++    }
++    seen[change.unitId] = true;
++    var rows = units.filter(function(row) { return pdcText_(row.UnitatId) === change.unitId; });
++    if (rows.length !== 1) throw new Error("La unitat ha de tindre una fila unica en Sheets");
++    var current = plan && Array.isArray(plan.units) && plan.units.filter(function(unit) {
++      return unit && unit.unitId === change.unitId;
++    })[0];
++    if (!current || [1, 2, 3].indexOf(current.term) < 0) throw new Error("Falta el trimestre operatiu");
++    // A reattempt always projects the latest assignment, even if an old command failed.
++    return { cell: sheet.getRange(rows[0]._row, column), term: current.term };
++  });
++  edits.forEach(function(edit) {
++    if (Number(edit.cell.getValue()) !== edit.term) edit.cell.setValue(edit.term);
++  });
++  SpreadsheetApp.flush();
++  if (edits.some(function(edit) { return Number(edit.cell.getValue()) !== edit.term; })) {
++    throw new Error("No s'ha pogut verificar el trimestre en Sheets");
++  }
++  delete PDC_OBJECTS_CACHE[PDC_SHEETS.UNITS];
++}
++
+ /** Permanent Sheets catalogue and operational Firebase copy. All projection keys are idempotent. */
+ function pdcRubricUpsert_(sheetName, keyField, keyValue, fields) {
+   var existing = pdcObjects_(sheetName).filter(function(row) { return pdcText_(row[keyField]) === keyValue; })[0];
+diff --git a/lib/assessment.ts b/lib/assessment.ts
+index 6f93c87..13c69fd 100644
+--- a/lib/assessment.ts
++++ b/lib/assessment.ts
+@@ -87,6 +87,33 @@ export const defaultAssessmentPlan = (): AssessmentPlan => ({
+ 
+ export const termLabel = (term: 1 | 2 | 3) => ({ 1: "1r", 2: "2n", 3: "3r" })[term];
+ 
++export type UnitTermChange = { unitId: string; expectedTerm: 1 | 2 | 3; term: 1 | 2 | 3 };
++
++export function applyUnitTermChanges(plan: AssessmentPlan, changes: readonly UnitTermChange[]) {
++  if (!Array.isArray(changes) || changes.length === 0 || changes.length > plan.units.length) {
++    throw new Error("Selecciona les unitats que vols moure.");
++  }
++  const targets = new Map<string, 1 | 2 | 3>();
++  const pending: UnitTermChange[] = [];
++  for (const change of changes) {
++    const unit = plan.units.find((item) => item.unitId === change?.unitId);
++    if (!unit || targets.has(unit.unitId) || ![1, 2, 3].includes(change.term) || ![1, 2, 3].includes(change.expectedTerm)) {
++      throw new Error("Canvi de trimestre no vàlid.");
++    }
++    targets.set(unit.unitId, change.term);
++    if (unit.term === change.term) continue;
++    if (unit.term !== change.expectedTerm) throw new Error("El trimestre d’una unitat ha canviat. Actualitza les dades i revisa la selecció.");
++    if (plan.terms.some((item) => item.closed && (item.term === unit.term || item.term === change.term))) {
++      throw new Error("Reobri els trimestres afectats abans de moure la unitat.");
++    }
++    pending.push({ unitId: unit.unitId, expectedTerm: unit.term, term: change.term });
++  }
++  return {
++    assessmentPlan: { ...plan, units: plan.units.map((unit) => ({ ...unit, term: targets.get(unit.unitId) ?? unit.term })) },
++    changes: pending,
++  };
++}
++
+ function unitRangeLabel(units: Unit[]) {
+   const orders = units.map((unit) => unit.order).sort((a, b) => a - b);
+   const labels = orders.map((order) => `U${String(order).padStart(2, "0")}`);
+diff --git a/lib/firebase-teacher-service.ts b/lib/firebase-teacher-service.ts
+index 7c3ad6d..6fbacd0 100644
+--- a/lib/firebase-teacher-service.ts
++++ b/lib/firebase-teacher-service.ts
+@@ -3,7 +3,7 @@ import { firebasePath, initFirebase, safeKey, type TechnicalIncident } from "./s
+ import { adaptLegacyEvidence } from "./legacy-evidence";
+ import { curriculum } from "./curriculum";
+ import { workHabitIndicators } from "./curricular-alignment";
+-import { normalizeAssessmentPlan } from "./assessment";
++import { applyUnitTermChanges, normalizeAssessmentPlan, type UnitTermChange } from "./assessment";
+ import { normalizePedagogicalSettings } from "./pedagogical-settings";
+ import { setAssessmentConfig } from "./assessment-config";
+ import { progressFromEvents } from "./firebase-academic-service";
+@@ -14,11 +14,13 @@ import { pendingAnswers } from "./answer-recovery";
+ import { normalizeUnitGradingPolicy } from "./unit-grading-policy";
+ 
+ const actions = new Set(["teacher_dashboard", "teacher_progress_detail", "teacher_review", "teacher_save_observation",
+-  "teacher_set_units", "teacher_close_unit", "teacher_open_unit", "teacher_close_term", "teacher_open_term",
++  "teacher_set_units", "teacher_set_unit_terms", "teacher_close_unit", "teacher_open_unit", "teacher_close_term", "teacher_open_term",
+   "teacher_add_participation", "teacher_unlock_activity", "teacher_assign_reinforcement", "teacher_approve_correction", "teacher_set_pedagogical_settings", "teacher_set_unit_grading_policy"]);
+ export const isFirebaseTeacherAction = (action: string) => actions.has(action);
+ const activityMap = new Map(curriculum.flatMap((unit) => unit.activities).map((item) => [item.id, item]));
+ const stamp = (row: any) => new Date(row?.updatedAt || 0).getTime() || 0;
++const pendingUnitTermCommands = (commands: any) => Object.values<any>(commands || {})
++  .filter((command) => command.action === "teacher_set_unit_terms" && command.status !== "SYNCED");
+ let currentHistory: Evidence[] = [];
+ export const getOperationalEvidence = () => currentHistory;
+ let recentTechnicalIncidents: TechnicalIncident[] | null = null;
+@@ -119,6 +121,15 @@ export function applyTeacherAction(state: any, action: string, data: any, id: st
+     state.unitAccess = dashboard.unitAccess.map((item: any) => ({ ...item, current: item.unitId === data.currentUnitId, configuredEnabled: data.enabledUnitIds.includes(item.unitId), enabled: data.enabledUnitIds.includes(item.unitId) }));
+     state.unitAccess = reconcileUnitAccess(state.unitAccess, dashboard.assessmentPlan);
+     result.unitAccess = state.unitAccess;
++  } else if (action === "teacher_set_unit_terms") {
++    const next = applyUnitTermChanges(dashboard.assessmentPlan, data.changes);
++    if (!next.changes.length) {
++      return { state, result: { assessmentPlan: dashboard.assessmentPlan, unitAccess: dashboard.unitAccess } };
++    }
++    state.assessmentPlan = next.assessmentPlan;
++    state.unitAccess = reconcileUnitAccess(dashboard.unitAccess, next.assessmentPlan);
++    data = { changes: next.changes };
++    result = { assessmentPlan: state.assessmentPlan, unitAccess: state.unitAccess };
+   } else if (/^teacher_(close|open)_(unit|term)$/.test(action)) {
+     const closed = action.includes("_close_");
+     state.assessmentPlan = dashboard.assessmentPlan;
+@@ -126,6 +137,10 @@ export function applyTeacherAction(state: any, action: string, data: any, id: st
+     const term = Number(data.term);
+     if (action.endsWith("_term")) {
+       if (![1,2,3].includes(term)) throw new Error("Trimestre desconegut.");
++      if (closed && pendingUnitTermCommands(state.commands).some((command) =>
++        command.payload.changes.some((change: UnitTermChange) => change.expectedTerm === term || change.term === term))) {
++        throw new Error("Espera que els canvis de trimestre se sincronitzen amb Sheets abans de tancar.");
++      }
+       const units = state.assessmentPlan.units.filter((item: any) => item.term === term).map((item: any) => item.unitId);
+       const unresolved = Object.values<any>(events).some((items) => Object.values<any>(items).some((event) =>
+         units.includes(event.unitId) && event.status === "PROCESSING" && !state.commands?.[`review-${safeKey(event.submissionId)}`] && !Object.values<any>(items).some((other) =>
+@@ -270,3 +285,14 @@ export function subscribeTeacherData(callback: () => void) {
+   refs.forEach((ref) => ref.on("value", listener));
+   return () => { clearTimeout(timer); refs.forEach((ref) => ref.off("value", listener)); };
+ }
++
++export function subscribeUnitTermSync(callback: (status: "pending" | "error" | "synced") => void) {
++  const ref = initFirebase()?.ref(firebasePath("teacherState", "commands"));
++  if (!ref) return () => {};
++  const listener = (snapshot: any) => {
++    const pending = pendingUnitTermCommands(snapshot.val());
++    callback(pending.some((command) => command.status === "SYNC_ERROR") ? "error" : pending.length ? "pending" : "synced");
++  };
++  ref.on("value", listener);
++  return () => ref.off("value", listener);
++}
+diff --git a/lib/services.ts b/lib/services.ts
+index 1e71ff2..44410cf 100644
+--- a/lib/services.ts
++++ b/lib/services.ts
+@@ -711,6 +711,14 @@ async function demoCall(action: string, payload: Record<string, unknown>): Promi
+     }));
+     return { ok: true, unitAccess: demoUnitAccess };
+   }
++  if (action === "teacher_set_unit_terms") {
++    const { applyUnitTermChanges } = await import("./assessment");
++    const { reconcileUnitAccess } = await import("./firebase-teacher-service");
++    const { assessmentPlan } = applyUnitTermChanges(demoAssessmentPlan, payload.changes as import("./assessment").UnitTermChange[]);
++    demoAssessmentPlan.units = assessmentPlan.units;
++    demoUnitAccess = reconcileUnitAccess(demoUnitAccess, demoAssessmentPlan);
++    return { ok: true, assessmentPlan: demoAssessmentPlan, unitAccess: demoUnitAccess };
++  }
+   if (action === "teacher_close_unit" || action === "close_unit") {
+     const unitId = String(payload.unitId || "");
+     demoUnitAccess = demoUnitAccess.map((item) =>
+diff --git a/tests/assessment-closure.test.mjs b/tests/assessment-closure.test.mjs
+index 8bb765e..97a306e 100644
+--- a/tests/assessment-closure.test.mjs
++++ b/tests/assessment-closure.test.mjs
+@@ -4,7 +4,7 @@ import { build } from "esbuild";
+ import { fileURLToPath } from "node:url";
+ 
+ const bundle = await build({ entryPoints: [fileURLToPath(new URL("../lib/assessment.ts", import.meta.url))], bundle: true, platform: "node", format: "esm", write: false });
+-const { calculateStudentAssessment, defaultAssessmentPlan } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
++const { calculateStudentAssessment, defaultAssessmentPlan, applyUnitTermChanges } = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].text).toString("base64")}`);
+ 
+ const studentId = "TEST";
+ const firstActivityId = defaultAssessmentPlan().activities[0].activityId;
+@@ -69,3 +69,16 @@ test("una revisió pendent mai es transforma en zero administratiu", () => {
+   assert.equal(result.closedPeriodPendingCount, 1);
+   assert.equal(result.activityResults.find((item) => item.activity.id === firstActivityId).effectiveScore, null);
+ });
++
++test("tancar T1 deixa U05 i U06 sense zeros en T2 i conserva les seues notes", () => {
++  const { assessmentPlan: plan } = applyUnitTermChanges(defaultAssessmentPlan(),
++    ["u05", "u06"].map(unitId => ({ unitId, expectedTerm: 1, term: 2 })));
++  plan.terms[0].closed = true;
++  const progress = [{ studentId, activityId: "u05-01", score: 7, attempts: 1, status: "correct" }];
++  const first = base(plan, progress);
++  assert.equal(first.requiredCount, 36);
++  assert.equal(first.activityResults.some(item => ["u05", "u06"].includes(item.unit.id)), false);
++  const second = calculateStudentAssessment({ studentId, scopeId: "term:2", progress, observations: [], plan });
++  assert.equal(second.activityResults.find(item => item.activity.id === "u05-01").effectiveScore, 7);
++  assert.equal(second.activityResults.find(item => item.activity.id === "u06-01").effectiveScore, null);
++});
+diff --git a/tests/firebase-teacher.test.mjs b/tests/firebase-teacher.test.mjs
+index a663d55..a9f0200 100644
+--- a/tests/firebase-teacher.test.mjs
++++ b/tests/firebase-teacher.test.mjs
+@@ -20,6 +20,49 @@ test("tancament/reobertura unitat i trimestre preserven nota i habilitació", ()
+ test("close term rebutja resposta Firebase sense grade", () => {
+  assert.throws(()=>apply(seed(),"teacher_close_term",{term:1},"c",1,{TEST:{answer:{unitId:"u01",status:"PROCESSING",submissionId:"s"}}}),/qualificació/);
+ });
++
++test("moure U05 i U06 és atòmic i el tancament espera la projecció en Sheets", async () => {
++ const { memoryDatabase, loadWithFirebase } = await import("./support/firebase-memory.mjs");
++ const db = memoryDatabase();
++ const service = await loadWithFirebase("lib/firebase-teacher-service.ts", db);
++ const base = "GamificacioPDC/teacherState/TEST";
++ const changes = ["u05", "u06"].map(unitId => ({ unitId, expectedTerm: 1, term: 2 }));
++ const state = seed();
++ state.dashboard.unitAccess.push({ unitId: "u05", term: 1, enabled: true }, { unitId: "u06", term: 1, enabled: false });
++ await db.ref(base).set(state);
++ const sync = [];
++ const stop = service.subscribeUnitTermSync(status => sync.push(status));
++ const call = (name, data) => service.firebaseTeacherAction(name, data, () => { throw new Error("Sheets must not be read by the browser"); });
++ db.failNextTransaction();
++ await assert.rejects(call("teacher_set_unit_terms", { changes }), /offline/);
++ assert.equal(db.read(base + "/assessmentPlan"), null);
++ const updated = await call("teacher_set_unit_terms", { changes });
++ assert.deepEqual(updated.unitAccess.slice(1).map(({ term, enabled }) => [term, enabled]), [[2, true], [2, false]]);
++ assert.equal(updated.assessmentPlan.units.filter(unit => changes.some(change => unit.unitId === change.unitId) && unit.term === 2).length, 2);
++ await call("teacher_set_unit_terms", { changes });
++ const ids = Object.keys(db.read(base + "/commands"));
++ assert.equal(ids.length, 1);
++ await assert.rejects(call("teacher_close_term", { term: 1 }), /sincronitzen/);
++ await db.ref(base + "/commands/" + ids[0] + "/status").set("SYNC_ERROR");
++ await assert.rejects(call("teacher_close_term", { term: 1 }), /sincronitzen/);
++ await db.ref(base + "/commands/" + ids[0] + "/status").set("SYNCED");
++ const closed = await call("teacher_close_term", { term: 1 });
++ assert.equal(closed.unitAccess[0].closed, true);
++ assert.deepEqual(closed.unitAccess.slice(1).map(({ termClosed, enabled }) => [termClosed, enabled]), [[false, true], [false, false]]);
++ assert.equal(sync.at(-1), "synced");
++ assert.ok(sync.includes("pending") && sync.includes("error"));
++ stop();
++});
++
++test("moure unitats rebutja trimestres tancats, seleccions duplicades i canvis obsolets", () => {
++ const change = { unitId: "u05", expectedTerm: 1, term: 2 };
++ const move = (state, changes = [change]) => action(state, "teacher_set_unit_terms", { changes });
++ assert.throws(() => move(action(seed(), "teacher_close_term", { term: 2 }).state), /Reobri/);
++ assert.throws(() => move(action(seed(), "teacher_close_term", { term: 1 }).state), /Reobri/);
++ assert.throws(() => move(seed(), [change, change]), /no vàlid/);
++ assert.throws(() => move(seed(), [{ ...change, term: 0 }]), /no vàlid/);
++ assert.throws(() => move(seed(), [{ ...change, expectedTerm: 3 }]), /ha canviat/);
++});
+ test("participació conserva fites i deduplica la comanda", () => {
+  const first=action(seed(),"teacher_add_participation",{studentId:"TEST"},"p");
+  assert.equal(first.result.participationCount,3); assert.equal(first.result.nextParticipationAt,10); assert.equal(first.result.badgeId,"PARTICIPACIO");
+diff --git a/tests/teacher-projection.test.mjs b/tests/teacher-projection.test.mjs
+index f261aab..61d8f7b 100644
+--- a/tests/teacher-projection.test.mjs
++++ b/tests/teacher-projection.test.mjs
+@@ -20,3 +20,44 @@ test("backend prioritza tancaments operatius davant paths legacy contradictoris"
+  vm.createContext(ctx);for(const name of ['pdcUnitClosures_','pdcTermClosures_','pdcTermIsClosed_','pdcUnitAccess_'])vm.runInContext(functionSource(name),ctx);
+  assert.equal(ctx.pdcUnitClosures_().u01.closed,false);assert.equal(ctx.pdcTermClosures_()['1'].closed,false);assert.equal(ctx.pdcTermIsClosed_(1),false);assert.deepEqual(ctx.pdcUnitAccess_(),state.unitAccess);
+ });
++
++test("el worker projecta només Trimestre, verifica les cel·les i tolera reintents", () => {
++ const values = new Map([[2, 1], [3, 1]]);
++ const writes = [];
++ let failSecondRow = true;
++ const ctx = {
++   PDC_SHEETS: { UNITS: "Unitats" },
++   PDC_OBJECTS_CACHE: {},
++   pdcHeaders_: () => ["UnitatId", "Trimestre", "Habilitada"],
++   pdcObjects_: () => [{ UnitatId: "u05", _row: 2 }, { UnitatId: "u06", _row: 3 }],
++   pdcText_: String,
++   pdcSheet_: () => ({
++     getRange(row, column) {
++       assert.equal(column, 2);
++       return {
++         getValue: () => values.get(row),
++         setValue: value => {
++           if (row === 3 && failSecondRow) throw new Error("Sheets no disponible");
++           writes.push(row);
++           values.set(row, value);
++         },
++       };
++     },
++   }),
++   SpreadsheetApp: { flush() {} },
++ };
++ vm.createContext(ctx);
++ for (const name of ["pdcProjectTeacherCommand_", "pdcProjectUnitTerms_"]) vm.runInContext(functionSource(name), ctx);
++ const changes = ["u05", "u06"].map(unitId => ({ unitId, term: 2, expectedTerm: 1 }));
++ const state = { assessmentPlan: { units: [{ unitId: "u05", term: 3 }, { unitId: "u06", term: 2 }] } };
++ const project = edits => ctx.pdcProjectTeacherCommand_({ action: "teacher_set_unit_terms", payload: { changes: edits } }, state);
++ assert.throws(() => project([changes[0], { ...changes[1], unitId: "u18" }]), /fila unica/);
++ assert.deepEqual(writes, []);
++ assert.throws(() => project(changes), /no disponible/);
++ assert.deepEqual([...values.values()], [3, 1]);
++ failSecondRow = false;
++ project(changes);
++ project(changes);
++ assert.deepEqual([...values.values()], [3, 2]);
++ assert.deepEqual(writes, [2, 3]);
++});

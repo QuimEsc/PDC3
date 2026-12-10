@@ -1,0 +1,1 @@
+import{n as e}from"./firebase-academic-service-Cer_3mBL.js";export{e as getAcademicQueue};
